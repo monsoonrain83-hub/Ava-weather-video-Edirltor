@@ -144,9 +144,7 @@ export interface ViewportPanel {
   lockedPosition: boolean;
   lockedSize: boolean;
   zIndex: number;
-  // Frame geometry on main canvas (0..1 normalized)
   rect: PanelTransform;
-  // Independent content camera (NEVER spills outside clipping rect)
   zoom: number; // 1..6
   panX: number; // -1..1
   panY: number; // -1..1
@@ -155,14 +153,12 @@ export interface ViewportPanel {
   cropRight: number;
   cropBottom: number;
   cropLeft: number;
-  // Visual frame styling
   opacity: number; // 0..1
   borderRadius: number; // px relative to 1080p
   borderWidth: number;
   borderColor: string;
   shadowBlur: number;
   backgroundColor: string;
-  // Content assignment
   contentType: 'map' | 'image' | 'video' | 'gif' | 'text' | 'chart';
   mapKey?: MapAssetKey;
   mediaAssetId?: string;
@@ -174,20 +170,16 @@ export interface ViewportPanel {
   showColorbar: boolean;
   colorbarPreset?: 'precip' | 'height500' | 'ir_temp' | 'radar_dbz';
   colorbarUnit?: string;
-  // Independent overlay caption / bulletin text inside panel
   panelText?: string;
   panelSubtitle?: string;
-  // Linked camera synchronization group (null = completely independent)
   linkedGroupId: string | null;
-  // Independent scientific / color adjustments (scientificGuard prevents accidental hue shifts)
   scientificGuard: boolean;
   adjustments: ColorAdjustments;
   effect: EffectType;
   effectIntensity: number; // 0..100
-  // Per-panel local keyframes (time in project seconds)
   keyframes: Partial<Record<AnimatableProp, Keyframe[]>>;
-  // Per-panel GIS layer visibility overrides
   showGisOverlay: boolean;
+  calibratedMap?: 'fars-archive-20261205';
 }
 
 export interface LayoutScene {
@@ -198,10 +190,12 @@ export interface LayoutScene {
   preset: LayoutPresetKey;
   transitionType: TransitionType;
   transitionDuration: number; // seconds
-  // Overrides per panel ID during this scene for animated multi-panel morphing
   panelRects: Record<string, PanelTransform & { visible: boolean }>;
   panelMapKeys?: Record<string, MapAssetKey>;
   panelLabels?: Record<string, string>;
+  /** Optional scene-level digit-free title & Vazirmatn chip (vertical skill preset). */
+  sceneTitle?: string;
+  sceneChip?: string;
 }
 
 export interface GisLayerConfig {
@@ -236,7 +230,6 @@ export interface CustomGeoJsonFeature {
   id: string;
   name: string;
   type: 'Polygon' | 'LineString' | 'Point';
-  // Normalized coordinates (0..1) inside map viewport
   coordinates: Array<[number, number]>;
   color: string;
 }
@@ -275,7 +268,6 @@ export interface ClipItem {
   color: string;
   locked: boolean;
   linkedClipId?: string;
-  // Video/Image/Overlay properties
   opacity: number;
   scale: number;
   positionX: number;
@@ -294,7 +286,6 @@ export interface ClipItem {
   transitionDuration: number;
   effect: EffectType;
   effectIntensity: number;
-  // Text / Motion properties
   textContent?: string;
   fontSize?: number;
   fontWeight?: number;
@@ -303,10 +294,8 @@ export interface ClipItem {
   textStroke?: string;
   textAnimation?: 'none' | 'typewriter' | 'fade-up' | 'lower-third' | 'counter';
   shapeType?: 'rect' | 'circle' | 'arrow' | 'curved-arrow' | 'line' | 'badge';
-  // Audio properties
   audio?: AudioEffects;
   waveformSeed?: number;
-  // Target panel ID (null = main canvas global overlay)
   targetPanelId?: string | null;
   keyframes: Partial<Record<AnimatableProp, Keyframe[]>>;
 }
@@ -326,10 +315,13 @@ export interface TrackItem {
   groupId?: string | null;
 }
 
+export type AlignmentSource = 'estimated' | 'srt' | 'manual';
+
 export interface SubtitleWord {
   word: string;
   start: number;
   end: number;
+  timingEstimated?: boolean;
 }
 
 export interface SubtitleCue {
@@ -339,7 +331,10 @@ export interface SubtitleCue {
   text: string;
   translation?: string;
   speaker?: string;
+  sourceClipId?: string;
   panelId: string | null; // null = global subtitle on main canvas
+  alignmentSource?: AlignmentSource;
+  timingEstimated?: boolean;
   words?: SubtitleWord[];
 }
 
@@ -364,6 +359,33 @@ export interface SubtitleStyle {
   persianDigits: boolean;
 }
 
+export type SkillEventKind = 'city' | 'badge' | 'closed_cell' | 'arrow' | 'gust' | 'frost';
+
+export interface SkillTimelineEvent {
+  id: string;
+  kind: SkillEventKind;
+  startTime: number;
+  endTime: number;
+  label: string;
+  /** Optional city name (matched against FARS_CITIES calibrated WGS84 coords when panel is calibrated). */
+  cityName?: string;
+  /** Optional normalized coordinates (0..1) inside the panel map viewport. */
+  x?: number;
+  y?: number;
+  color?: string;
+  panelId?: string | null;
+  note?: string;
+}
+
+export interface SkillVerticalFrame {
+  enabled: boolean;
+  headerTitle: string;
+  headerChip: string;
+  footerBrand: string;
+  showProgressBar: boolean;
+  showLegendBand: boolean;
+}
+
 export interface MediaAsset {
   id: string;
   name: string;
@@ -373,7 +395,7 @@ export interface MediaAsset {
   duration?: number;
   width?: number;
   height?: number;
-  url: string; // blob URL, data URL, or static asset path
+  url: string;
   folder: string;
   sourceMeta?: string;
   validTime?: string;
@@ -425,6 +447,8 @@ export interface StudioProject {
   subtitleStyle: SubtitleStyle;
   markers: TimelineMarker[];
   mediaAssets: MediaAsset[];
+  skillEvents?: SkillTimelineEvent[];
+  skillFrame?: SkillVerticalFrame;
   globalAdjustments: ColorAdjustments;
   globalEffect: EffectType;
   globalEffectIntensity: number;
@@ -528,50 +552,50 @@ export const MAP_ASSET_PATHS: Record<
   synoptic_500: {
     url: '/src/assets/images/synoptic_500hpa_map_1797821056639.jpg',
     label: 'تراز ۵۰۰ هکتوپاسکال',
-    source: 'تحلیل سینوپتیک ECMWF',
-    model: 'ECMWF HRES 500hPa',
-    runTime: '2026-12-20 00Z',
-    validTime: '+36h · 1405/09/30 15:30',
+    source: 'تحلیل سینوپتیک نمونه',
+    model: 'نمونهٔ نمایشی 500hPa',
+    runTime: 'Sample',
+    validTime: 'دادهٔ نمونه',
     colorbar: 'height500',
     unit: 'dam',
   },
   ecmwf: {
     url: '/src/assets/images/ecmwf_precip_map_1797821057479.jpg',
     label: 'بارش تجمعی ECMWF',
-    source: 'مدل اروپایی ECMWF',
-    model: 'ECMWF IFS 9km',
-    runTime: '2026-12-20 00Z',
-    validTime: '+48h · 1405/10/01 03:30',
+    source: 'مدل نمونه ECMWF',
+    model: 'نمونهٔ نمایشی IFS',
+    runTime: 'Sample',
+    validTime: 'دادهٔ نمونه',
     colorbar: 'precip',
     unit: 'mm',
   },
   gfs: {
     url: '/src/assets/images/gfs_precip_map_1797821057770.jpg',
     label: 'بارش و برف GFS',
-    source: 'مدل آمریکایی GFS',
-    model: 'GFS 0.25°',
-    runTime: '2026-12-20 00Z',
-    validTime: '+48h · 1405/10/01 03:30',
+    source: 'مدل نمونه GFS',
+    model: 'نمونهٔ نمایشی GFS',
+    runTime: 'Sample',
+    validTime: 'دادهٔ نمونه',
     colorbar: 'precip',
     unit: 'mm',
   },
   satellite: {
     url: '/src/assets/images/ir_satellite_map_1797821058189.jpg',
     label: 'ماهواره مادون‌قرمز IR',
-    source: 'تصویر ماهواره MSG/IR',
-    model: 'EUMETSAT IR 10.8μm',
-    runTime: '2026-12-20 18Z',
-    validTime: 'زنده · 1405/09/29 21:30',
+    source: 'تصویر نمونه IR',
+    model: 'نمونهٔ نمایشی IR',
+    runTime: 'Sample',
+    validTime: 'دادهٔ نمونه',
     colorbar: 'ir_temp',
     unit: '°C',
   },
   radar: {
     url: '/src/assets/images/radar_reflectivity_map_1797821058986.jpg',
     label: 'رادار دوپلر جنوب',
-    source: 'شبکه رادار هواشناسی',
-    model: 'Doppler dBZ Composite',
-    runTime: '2026-12-20 18:15Z',
-    validTime: 'زنده · 1405/09/29 21:45',
+    source: 'تصویر نمونه رادار',
+    model: 'نمونهٔ نمایشی dBZ',
+    runTime: 'Sample',
+    validTime: 'دادهٔ نمونه',
     colorbar: 'radar_dbz',
     unit: 'dBZ',
   },

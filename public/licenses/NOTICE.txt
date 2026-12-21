@@ -1,0 +1,6 @@
+Mediabunny and @mediabunny/aac-encoder 1.66.8, Vanilagy and contributors, MPL-2.0.
+Upstream source commit: https://github.com/Vanilagy/mediabunny/tree/4a470008c6ec73c0ae614d7446e84374f78770ac
+AAC depends on LGPL-2.1-or-later FFmpeg:
+https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b
+See AAC-build-and-source.txt for precise build commands and toolchain, and the included license texts.
+The app loads the separately packaged AAC extension only if the browser does not provide native AAC.

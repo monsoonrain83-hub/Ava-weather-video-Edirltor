@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="fa" dir="rtl" class="dark">
+<html lang="fa" dir="rtl">
   <head>
     <meta charset="UTF-8" />
     <meta name="robots" content="noindex,nofollow" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src blob:; worker-src 'none'; frame-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none'" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; worker-src blob:; frame-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>آوا استودیو — ادیتور حرفه‌ای ویدئو، موشن‌گرافیک و بولتن هواشناسی</title>
     <meta
@@ -17,14 +20,16 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0B0D12" />
+    <meta name="theme-color" content="#f8f9fd" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="آوا استودیو" />
+    <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="license" href="/licenses/NOTICE.txt" />
   </head>
-  <body class="bg-[#0B0D12] text-[#E6E9EF] antialiased overflow-hidden selection:bg-sky-500/30 selection:text-sky-100">
+  <body class="bg-[var(--ava-paper)] text-[var(--ava-ink)] antialiased overflow-hidden selection:bg-[#cfe8f6] selection:text-[#123247]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

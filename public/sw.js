@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ava-studio-shell-v1';
+const CACHE_NAME = 'ava-studio-shell-v2';
 const CORE_ASSETS = [
   '/',
   '/manifest.json',
@@ -23,7 +23,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET' || req.url.includes('/api/')) return;
+  if (req.method !== 'GET' || req.url.includes('/api/') || req.url.startsWith('blob:') || req.url.startsWith('data:')) {
+    return;
+  }
   event.respondWith(
     caches.match(req).then((cached) => {
       const network = fetch(req)

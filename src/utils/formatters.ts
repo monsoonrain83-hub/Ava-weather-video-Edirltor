@@ -10,20 +10,21 @@ export function formatTimecode(seconds: number, fps = 30): string {
 
 export function formatShortTime(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
-  const mins = Math.floor(safe / 60);
-  const secs = Math.floor(safe % 60);
-  const tenths = Math.floor((safe % 1) * 10);
+  const ticks = Math.floor(safe * 10 + 1e-8);
+  const mins = Math.floor(ticks / 600);
+  const secs = Math.floor(ticks / 10) % 60;
+  const tenths = ticks % 10;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
 export function formatSrtTime(seconds: number, separator: ',' | '.' = ','): string {
-  const safe = Math.max(0, seconds);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const ms = Math.round((safe % 1) * 1000);
+  const safe = Math.round(Math.max(0, Number.isFinite(seconds) ? seconds : 0) * 1000);
+  const hrs = Math.floor(safe / 3600000);
+  const mins = Math.floor((safe % 3600000) / 60000);
+  const secs = Math.floor((safe % 60000) / 1000);
+  const ms = safe % 1000;
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
-  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}${separator}${pad(Math.min(999, ms), 3)}`;
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}${separator}${pad(ms, 3)}`;
 }
 
 export function toPersianDigits(input: string | number): string {

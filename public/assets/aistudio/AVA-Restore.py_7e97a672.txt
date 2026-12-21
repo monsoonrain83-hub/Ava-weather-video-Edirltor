@@ -1,0 +1,54 @@
+"""Place next to all three AVA TXT files. Run: python AVA-Restore.py.txt
+Produces a new AVA-Restored directory. No ZIP, network, or execution of project code.
+"""
+import base64
+import hashlib
+import re
+import zlib
+from pathlib import Path, PurePosixPath
+
+here = Path(__file__).resolve().parent
+source = here / "AVA-Video-Editor-and-Claude-Skill.txt"
+start = re.compile(rb"^<<< FILE ((?:AVA|CLAUDE_SKILL_REFERENCE)/[^\r\n]+) \| UTF-8 \| (\d+) bytes >>>\n", re.M)
+manifest = re.compile(rb"^- ((?:AVA|CLAUDE_SKILL_REFERENCE)/[^\r\n]+) \| (\d+) bytes \| SHA-256 ([a-f0-9]{64})$", re.M)
+asset = re.compile(rb"^<<< ASSET ((?:AVA|CLAUDE_SKILL_REFERENCE)/[^\r\n]+) >>>\n", re.M)
+blob = source.read_bytes()
+pending = {}
+
+def put(name, payload):
+    name=name.decode("utf-8")
+    p=PurePosixPath(name)
+    if p.parts[0] not in {"AVA","CLAUDE_SKILL_REFERENCE"} or any(x in {"", ".", ".."} or "\\" in x or ":" in x for x in name.split("/")):
+        raise ValueError("Invalid file path: "+name)
+    if name in pending:
+        raise ValueError("Duplicate: "+name)
+    pending[name]=payload
+
+for hit in start.finditer(blob):
+    name=hit[1]
+    end=hit.end()+int(hit[2])
+    assert blob[end:].startswith(b"\n<<< END FILE "+name+b" >>>\n"),name
+    put(name,blob[hit.end():end])
+assert len(pending)==52,"Incomplete text code file"
+
+expected={m[1]:(int(m[2]),m[3].decode()) for m in manifest.finditer(blob)}
+assert len(expected)==13,"Incomplete asset manifest"
+for i in (1,2):
+    pack=(here / f"AVA-Assets-{i}.txt").read_bytes()
+    for hit in asset.finditer(pack):
+        name=hit[1]; size,digest=expected.pop(name)
+        closing=b"\n<<< END ASSET "+name+b" >>>"
+        packed=base64.b64decode(b"".join(pack[hit.end():].split(closing,1)[0].split()),validate=True)
+        d=zlib.decompressobj()
+        payload=d.decompress(packed,size+1)
+        if not d.eof or d.unused_data or len(payload)!=size or hashlib.sha256(payload).hexdigest()!=digest:
+            raise ValueError("Asset content mismatch: "+name.decode())
+        put(name,payload)
+assert not expected,"Missing binary assets"
+out=here/"AVA-Restored"
+out.mkdir(exist_ok=False)
+for name,data in pending.items():
+    p=out.joinpath(*PurePosixPath(name).parts)
+    p.parent.mkdir(parents=True,exist_ok=True)
+    p.write_bytes(data)
+print(f"Restored {len(pending)} files in {out.name}, integrity checked.")

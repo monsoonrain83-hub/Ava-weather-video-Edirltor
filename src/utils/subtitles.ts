@@ -1,35 +1,59 @@
 import { METEOROLOGY_GLOSSARY } from '../data/gisData';
-import { SubtitleCue, SubtitleWord } from '../types/studio';
+import { AlignmentSource, SubtitleCue, SubtitleWord } from '../types/studio';
 import { formatSrtTime, makeId } from './formatters';
 
-export function buildWordsForCue(text: string, start: number, end: number): SubtitleWord[] {
+/** Cue end belongs to the next interval, not to the expiring caption. */
+export function isCueActive(cue: Pick<SubtitleCue, 'startTime' | 'endTime'>, time: number): boolean {
+  return time >= cue.startTime && time < cue.endTime;
+}
+
+export function buildWordsForCue(
+  text: string,
+  start: number,
+  end: number,
+  timingEstimated = true
+): SubtitleWord[] {
   const parts = text.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return [];
   const totalChars = Math.max(1, parts.reduce((acc, w) => acc + w.length, 0));
-  const dur = Math.max(0.2, end - start);
+  const dur = Math.max(0, end - start);
   let cursor = start;
   return parts.map((word, idx) => {
     const wDur = (word.length / totalChars) * dur;
     const wStart = cursor;
     const wEnd = idx === parts.length - 1 ? end : cursor + wDur;
     cursor = wEnd;
-    return { word, start: wStart, end: wEnd };
+    return { word, start: wStart, end: wEnd, timingEstimated };
   });
 }
 
-function parseTimestamp(str: string): number {
-  const clean = str.trim().replace(',', '.');
-  const match = clean.match(/^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/);
-  if (!match) return 0;
-  const hrs = match[1] ? Number(match[1]) : 0;
-  const mins = Number(match[2]);
-  const secs = Number(match[3]);
-  return hrs * 3600 + mins * 60 + secs;
+function parseTimestamp(str: string): number | null {
+  const match = str.trim().match(/^(?:(\d{2,}):)?(\d{2}):(\d{2})[,.](\d{1,3})$/);
+  if (!match) return null;
+  const [, hours = '0', minutes, seconds, fraction] = match;
+  if (Number(minutes) > 59 || Number(seconds) > 59) return null;
+  const totalMs =
+    (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000 +
+    Number(fraction.padEnd(3, '0'));
+  return Number.isSafeInteger(totalMs) ? totalMs / 1000 : null;
+}
+
+export function alignmentSourceLabel(source?: AlignmentSource): string {
+  switch (source) {
+    case 'estimated':
+      return 'زمان‌بندی تخمینی (هم‌ترازی هجایی و مکث)';
+    case 'manual':
+      return 'ویرایش دستی';
+    case 'srt':
+    default:
+      return 'زمان‌بندی فایل SRT/VTT';
+  }
 }
 
 export function importSrtOrVtt(content: string): SubtitleCue[] {
   const blocks = content
     .replace(/^WEBVTT.*$/im, '')
+    .replace(/^\uFEFF/, '')
     .replace(/\r/g, '')
     .trim()
     .split(/\n{2,}/);
@@ -42,7 +66,8 @@ export function importSrtOrVtt(content: string): SubtitleCue[] {
     if (timeIdx === -1) continue;
     const [rawStart, rawEnd] = lines[timeIdx].split('-->').map((s) => s.trim().split(' ')[0]);
     const startTime = parseTimestamp(rawStart);
-    const endTime = Math.max(startTime + 0.3, parseTimestamp(rawEnd));
+    const endTime = parseTimestamp(rawEnd);
+    if (startTime === null || endTime === null || endTime <= startTime) continue;
     const text = lines.slice(timeIdx + 1).join('\n');
     cues.push({
       id: makeId('sub'),
@@ -50,7 +75,9 @@ export function importSrtOrVtt(content: string): SubtitleCue[] {
       endTime,
       text,
       panelId: null,
-      words: buildWordsForCue(text, startTime, endTime),
+      alignmentSource: 'srt',
+      timingEstimated: false,
+      words: buildWordsForCue(text, startTime, endTime, true),
     });
   }
   return cues;
@@ -79,10 +106,11 @@ export function exportToVtt(cues: SubtitleCue[]): string {
 
 export function exportToAss(cues: SubtitleCue[]): string {
   const toAssTime = (sec: number) => {
-    const hrs = Math.floor(sec / 3600);
-    const mins = Math.floor((sec % 3600) / 60);
-    const s = Math.floor(sec % 60);
-    const cs = Math.floor((sec % 1) * 100);
+    const safe = Math.max(0, sec);
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const s = Math.floor(safe % 60);
+    const cs = Math.floor((safe % 1) * 100);
     return `${hrs}:${String(mins).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
   };
   const header = `[Script Info]
@@ -100,7 +128,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
   const lines = [...cues]
     .sort((a, b) => a.startTime - b.startTime)
-    .map((cue) => `Dialogue: 0,${toAssTime(cue.startTime)},${toAssTime(cue.endTime)},Default,,0,0,0,,${cue.text.replace(/\n/g, '\\N')}`)
+    .map(
+      (cue) =>
+        `Dialogue: 0,${toAssTime(cue.startTime)},${toAssTime(cue.endTime)},Default,,0,0,0,,${cue.text.replace(/\n/g, '\\N')}`
+    )
     .join('\n');
   return header + lines;
 }
@@ -113,7 +144,11 @@ export function applyMeteorologyGlossary(text: string): string {
   return out;
 }
 
-export function rippleShiftSubtitles(cues: SubtitleCue[], cutStart: number, cutDuration: number): SubtitleCue[] {
+export function rippleShiftSubtitles(
+  cues: SubtitleCue[],
+  cutStart: number,
+  cutDuration: number
+): SubtitleCue[] {
   const cutEnd = cutStart + cutDuration;
   return cues
     .map((cue) => {
@@ -125,10 +160,9 @@ export function rippleShiftSubtitles(cues: SubtitleCue[], cutStart: number, cutD
           ...cue,
           startTime: nextStart,
           endTime: nextEnd,
-          words: buildWordsForCue(cue.text, nextStart, nextEnd),
+          words: buildWordsForCue(cue.text, nextStart, nextEnd, true),
         };
       }
-      // Partially overlaps deleted region
       if (cue.startTime >= cutStart && cue.endTime <= cutEnd) return null;
       const nextStart = Math.min(cue.startTime, cutStart);
       const nextEnd = Math.max(nextStart + 0.3, cue.endTime - cutDuration);
@@ -136,7 +170,7 @@ export function rippleShiftSubtitles(cues: SubtitleCue[], cutStart: number, cutD
         ...cue,
         startTime: nextStart,
         endTime: nextEnd,
-        words: buildWordsForCue(cue.text, nextStart, nextEnd),
+        words: buildWordsForCue(cue.text, nextStart, nextEnd, true),
       };
     })
     .filter((c): c is SubtitleCue => c !== null);

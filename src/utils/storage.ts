@@ -112,7 +112,7 @@ export async function saveSnapshotToDb(project: StudioProject, label: string): P
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Fallback omitted for large snapshots
+    // Fallback omitted for snapshots
   }
   return snap;
 }
@@ -127,7 +127,7 @@ export async function loadSnapshotsForProject(projectId: string): Promise<Projec
       req.onsuccess = () => resolve(req.result as ProjectSnapshot[]);
       req.onerror = () => reject(req.error);
     });
-    return rows.sort((a, b) => b.savedAt - a.savedAt).slice(0, 20).map(s => ({...s, project: settingsOnly(s.project)}));
+    return rows.sort((a, b) => b.savedAt - a.savedAt).slice(0, 20).map((s) => ({ ...s, project: settingsOnly(s.project) }));
   } catch {
     return [];
   }

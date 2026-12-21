@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Captions,
   Copy,
   Eye,
   EyeOff,
@@ -8,6 +9,7 @@ import {
   Magnet,
   Plus,
   Scissors,
+  Sparkles,
   Trash2,
   Unlock,
   Volume2,
@@ -16,7 +18,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { ClipItem, StudioProject, TrackType } from '../types/studio';
-import { generateWaveformBars } from '../utils/audioEngine';
+import { generateWaveformBars, getCachedWaveformBars } from '../utils/audioEngine';
 import { clamp, formatShortTime } from '../utils/formatters';
 
 interface TimelineProps {
@@ -40,7 +42,13 @@ interface TimelineProps {
   onAddTextClip: () => void;
   onAddMarker: () => void;
   onMoveClip: (clipId: string, newStart: number) => void;
-  onTrimClip: (clipId: string, newStart: number, newDuration: number) => void;
+  onTrimClip: (
+    clipId: string,
+    newStart: number,
+    newDuration: number,
+    origin?: { clip: ClipItem; cues: StudioProject['subtitles'] }
+  ) => void;
+  onSelectSubtitleCue?: (id: string) => void;
 }
 
 const TRACK_TYPE_OPTIONS: Array<{ type: TrackType; label: string; color: string }> = [
@@ -83,6 +91,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onAddMarker,
   onMoveClip,
   onTrimClip,
+  onSelectSubtitleCue,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -93,6 +102,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     startX: number;
     origStart: number;
     origDur: number;
+    trimOrigin?: { clip: ClipItem; cues: StudioProject['subtitles'] };
   } | null>(null);
 
   const totalWidth = Math.max(960, Math.ceil(project.duration * zoomPxPerSec) + 120);
@@ -114,7 +124,6 @@ export const Timeline: React.FC<TimelineProps> = ({
     const el = scrollRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    // Timeline body uses dir="ltr" so left=0 always corresponds to 0s
     const x = clientX - rect.left + el.scrollLeft;
     return clamp(x / zoomPxPerSec, 0, project.duration);
   };
@@ -129,6 +138,16 @@ export const Timeline: React.FC<TimelineProps> = ({
     return t;
   };
 
+  const releaseCaptureSafe = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore safely
+    }
+  };
+
   const handleRulerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     onSeek(timeFromClientX(e.clientX));
     dragRef.current = { mode: 'scrub', startX: e.clientX, origStart: 0, origDur: 0 };
@@ -141,8 +160,9 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     dragRef.current = null;
+    releaseCaptureSafe(e);
   };
 
   const handleClipDown = (
@@ -159,6 +179,9 @@ export const Timeline: React.FC<TimelineProps> = ({
       startX: e.clientX,
       origStart: clip.startTime,
       origDur: clip.duration,
+      trimOrigin: mode.startsWith('trim')
+        ? { clip, cues: project.subtitles.filter((c) => c.sourceClipId === clip.id) }
+        : undefined,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
@@ -173,33 +196,33 @@ export const Timeline: React.FC<TimelineProps> = ({
     } else if (d.mode === 'trim-left') {
       const nextStart = clamp(d.origStart + deltaSec, 0, d.origStart + d.origDur - 0.5);
       const nextDur = d.origDur - (nextStart - d.origStart);
-      onTrimClip(d.clipId, nextStart, nextDur);
+      onTrimClip(d.clipId, nextStart, nextDur, d.trimOrigin);
     } else if (d.mode === 'trim-right') {
       const nextDur = clamp(d.origDur + deltaSec, 0.5, project.duration - d.origStart);
-      onTrimClip(d.clipId, d.origStart, nextDur);
+      onTrimClip(d.clipId, d.origStart, nextDur, d.trimOrigin);
     }
   };
 
   const orderedTracks = [...project.tracks].sort((a, b) => a.order - b.order);
 
   return (
-    <section className="flex flex-col h-full bg-[#0C0F16] border-t border-[#1E2432] select-none min-w-0">
+    <section className="flex flex-col h-full bg-white border-t border-[#c2dfed] select-none min-w-0" dir="rtl">
       {/* Timeline Toolbar */}
-      <div className="h-9 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-[#1E2432] bg-[#0F131C]">
+      <div className="h-9 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-[#c2dfed] bg-[#f8f9fd]">
         <div className="flex items-center gap-1.5 relative">
           <button
             onClick={onSplitAtPlayhead}
-            title="برش در موقعیت فعلی (Split - B)"
-            className="px-2 py-1 rounded bg-[#161C29] hover:bg-[#20293D] text-[11px] flex items-center gap-1 whitespace-nowrap"
+            title="برش در موقعیت فعلی (Split - B/S)"
+            className="px-2 py-1 rounded border border-[#c2dfed] bg-white hover:bg-[#eaf3f9] text-[#183b53] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
           >
-            <Scissors className="w-3.5 h-3.5 text-sky-400" />
+            <Scissors className="w-3.5 h-3.5 text-[#12618e]" />
             <span>برش</span>
           </button>
           <button
             onClick={onDuplicateSelectedClip}
             disabled={!selectedClipId}
             title="تکثیر کلیپ"
-            className="px-2 py-1 rounded bg-[#161C29] hover:bg-[#20293D] disabled:opacity-40 text-[11px] flex items-center gap-1 whitespace-nowrap"
+            className="px-2 py-1 rounded border border-[#c2dfed] bg-white hover:bg-[#eaf3f9] text-[#183b53] disabled:opacity-40 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
           >
             <Copy className="w-3.5 h-3.5" />
             <span>تکثیر</span>
@@ -208,17 +231,19 @@ export const Timeline: React.FC<TimelineProps> = ({
             onClick={onDeleteSelectedClip}
             disabled={!selectedClipId}
             title={rippleMode ? 'حذف ریپل (جمع‌کردن فضای خالی و همگام‌سازی زیرنویس)' : 'حذف کلیپ (Delete)'}
-            className="px-2 py-1 rounded bg-[#161C29] hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40 text-[11px] flex items-center gap-1 whitespace-nowrap"
+            className="px-2 py-1 rounded border border-[#c2dfed] bg-white hover:bg-[#fbe9ec] hover:text-[#a42d42] disabled:opacity-40 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>حذف</span>
           </button>
-          <span className="h-4 w-px bg-[#252D3F] mx-0.5" />
+          <span className="h-4 w-px bg-[#c2dfed] mx-0.5" />
           <button
             onClick={onToggleRipple}
             title="حالت Ripple Edit: هنگام حذف یک کلیپ، کلیپ‌ها و زیرنویس‌های بعدی به جلو می‌آیند"
-            className={`px-2 py-1 rounded text-[11px] whitespace-nowrap transition-colors ${
-              rippleMode ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-[#94A3B8] hover:bg-[#161C29]'
+            className={`px-2 py-1 rounded border text-[11px] font-medium whitespace-nowrap transition-colors ${
+              rippleMode
+                ? 'bg-[#fff7e6] text-[#875000] border-[#d9a043]'
+                : 'bg-white text-[#50677b] border-[#c2dfed] hover:bg-[#eaf3f9]'
             }`}
           >
             Ripple Edit
@@ -226,37 +251,39 @@ export const Timeline: React.FC<TimelineProps> = ({
           <button
             onClick={onToggleSnap}
             title="جذب خودکار به نشانگر و Playhead (Snap)"
-            className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 whitespace-nowrap transition-colors ${
-              snapEnabled ? 'bg-sky-500/20 text-sky-300' : 'text-[#94A3B8] hover:bg-[#161C29]'
+            className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+              snapEnabled
+                ? 'bg-[#e3f1f9] text-[#12618e] border-[#78b3d6]'
+                : 'bg-white text-[#50677b] border-[#c2dfed] hover:bg-[#eaf3f9]'
             }`}
           >
             <Magnet className="w-3.5 h-3.5" />
             <span>Snap</span>
           </button>
-          <span className="h-4 w-px bg-[#252D3F] mx-0.5" />
+          <span className="h-4 w-px bg-[#c2dfed] mx-0.5" />
           <button
             onClick={onAddTextClip}
-            className="px-2 py-1 rounded bg-[#161C29] hover:bg-[#20293D] text-[11px] whitespace-nowrap"
+            className="px-2 py-1 rounded border border-[#c2dfed] bg-white hover:bg-[#eaf3f9] text-[#183b53] text-[11px] font-medium whitespace-nowrap"
           >
             + تیتر
           </button>
           <button
             onClick={onAddMarker}
-            className="px-2 py-1 rounded bg-[#161C29] hover:bg-[#20293D] text-[11px] flex items-center gap-1 whitespace-nowrap"
+            className="px-2 py-1 rounded border border-[#c2dfed] bg-white hover:bg-[#eaf3f9] text-[#183b53] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
           >
-            <Flag className="w-3 h-3 text-amber-400" />
+            <Flag className="w-3 h-3 text-[#875000]" />
             <span>نشانگر</span>
           </button>
           <div className="relative">
             <button
               onClick={() => setAddMenuOpen((v) => !v)}
-              className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] flex items-center gap-1 whitespace-nowrap"
+              className="px-2 py-1 rounded border border-[#78b3d6] bg-[#e3f1f9] hover:bg-[#d2e8f5] text-[#12618e] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>ترک جدید</span>
             </button>
             {addMenuOpen && (
-              <div className="absolute bottom-8 right-0 z-50 w-52 max-h-60 overflow-y-auto bg-[#131824] border border-[#2A3348] rounded shadow-xl p-1">
+              <div className="absolute bottom-8 right-0 z-50 w-56 max-h-64 overflow-y-auto bg-white border border-[#c2dfed] rounded-lg shadow-xl p-1">
                 {TRACK_TYPE_OPTIONS.map((opt) => (
                   <button
                     key={opt.type}
@@ -264,10 +291,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                       onAddTrack(opt.type);
                       setAddMenuOpen(false);
                     }}
-                    className="w-full text-right px-2.5 py-1.5 rounded hover:bg-[#1E273A] text-[11px] flex items-center justify-between"
+                    className="w-full text-right px-2.5 py-1.5 rounded hover:bg-[#eaf3f9] text-[#183b53] text-[11px] flex items-center justify-between"
                   >
                     <span>{opt.label}</span>
-                    <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: opt.color }} />
+                    <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: opt.color }} />
                   </button>
                 ))}
               </div>
@@ -275,66 +302,74 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0" dir="ltr">
-          <button
-            onClick={() => onChangeZoom(clamp(zoomPxPerSec - 4, 4, 60))}
-            className="p-1 text-[#94A3B8] hover:text-white"
-            title="کوچک‌نمایی تایم‌لاین"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <input
-            type="range"
-            min={4}
-            max={60}
-            value={zoomPxPerSec}
-            onChange={(e) => onChangeZoom(Number(e.target.value))}
-            className="w-24 studio-slider"
-          />
-          <button
-            onClick={() => onChangeZoom(clamp(zoomPxPerSec + 4, 4, 60))}
-            className="p-1 text-[#94A3B8] hover:text-white"
-            title="بزرگ‌نمایی تایم‌لاین"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <span className="font-mono-num text-[10px] text-[#64748B] w-12 text-right">
-            {zoomPxPerSec}px/s
-          </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {(project.skillEvents?.length || 0) > 0 && (
+            <span className="flex items-center gap-1 text-[#653bab] text-[11px] font-semibold whitespace-nowrap">
+              <Sparkles className="w-3.5 h-3.5" />
+              {project.skillEvents!.length} رویداد اسکیل
+            </span>
+          )}
+          <div className="flex items-center gap-1.5" dir="ltr">
+            <button
+              onClick={() => onChangeZoom(clamp(zoomPxPerSec - 4, 4, 60))}
+              className="p-1 text-[#50677b] hover:text-[#183b53]"
+              title="کوچک‌نمایی تایم‌لاین"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              min={4}
+              max={60}
+              value={zoomPxPerSec}
+              onChange={(e) => onChangeZoom(Number(e.target.value))}
+              className="w-24 studio-slider"
+            />
+            <button
+              onClick={() => onChangeZoom(clamp(zoomPxPerSec + 4, 4, 60))}
+              className="p-1 text-[#50677b] hover:text-[#183b53]"
+              title="بزرگ‌نمایی تایم‌لاین"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono-num text-[10px] text-[#50677b] w-12 text-right">
+              {zoomPxPerSec}px/s
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Main Split: Fixed Track Headers (Right in RTL) + Scrollable LTR Timeline Canvas */}
+      {/* Main Split: Fixed Track Headers (Right in RTL) + Scrollable LTR Timeline Grid */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Track Header Column */}
-        <div className="w-[196px] shrink-0 border-l border-[#1E2432] bg-[#0E1118] overflow-y-auto">
-          <div className="h-7 border-b border-[#1E2432] px-2 flex items-center text-[10px] text-[#64748B]">
+        <div className="w-[204px] shrink-0 border-l border-[#c2dfed] bg-[#f8f9fd] overflow-y-auto">
+          <div className="h-7 border-b border-[#c2dfed] px-2 flex items-center text-[10px] font-semibold text-[#50677b]">
             ترک‌ها ({orderedTracks.length})
           </div>
           {orderedTracks.map((track) => (
             <div
               key={track.id}
               style={{ height: track.height }}
-              className="px-2 border-b border-[#1A202D] flex items-center justify-between gap-1 hover:bg-[#131823]"
+              className="px-2 border-b border-[#d9ebf4] flex items-center justify-between gap-1 bg-white hover:bg-[#f8f9fd]"
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="w-1.5 h-5 rounded-sm shrink-0" style={{ backgroundColor: track.color }} />
-                <span className="text-[11px] truncate text-[#E2E8F0]">{track.name}</span>
+                <span className="text-[11px] font-medium truncate text-[#183b53]">{track.name}</span>
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
-                {(track.type === 'audio' || track.type === 'voiceover' || track.type === 'music') ? (
+                {track.type === 'audio' || track.type === 'voiceover' || track.type === 'music' ? (
                   <>
                     <button
                       onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}
                       title="Mute"
-                      className={`p-1 rounded ${track.muted ? 'text-rose-400 bg-rose-500/15' : 'text-[#64748B] hover:text-white'}`}
+                      className={`p-1 rounded ${track.muted ? 'text-[#a42d42] bg-[#fbe9ec]' : 'text-[#50677b] hover:text-[#183b53]'}`}
                     >
                       {track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
                     </button>
                     <button
                       onClick={() => onUpdateTrack(track.id, { solo: !track.solo })}
                       title="Solo"
-                      className={`px-1 rounded text-[9px] font-bold ${track.solo ? 'text-amber-300 bg-amber-500/20' : 'text-[#64748B] hover:text-white'}`}
+                      className={`px-1 rounded text-[9px] font-bold ${track.solo ? 'text-[#875000] bg-[#fff7e6] border border-[#d9a043]' : 'text-[#50677b] hover:text-[#183b53]'}`}
                     >
                       S
                     </button>
@@ -343,7 +378,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   <button
                     onClick={() => onUpdateTrack(track.id, { hidden: !track.hidden })}
                     title="پنهان / نمایش"
-                    className={`p-1 rounded ${track.hidden ? 'text-rose-400' : 'text-[#64748B] hover:text-white'}`}
+                    className={`p-1 rounded ${track.hidden ? 'text-[#a42d42] bg-[#fbe9ec]' : 'text-[#50677b] hover:text-[#183b53]'}`}
                   >
                     {track.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                   </button>
@@ -351,7 +386,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                 <button
                   onClick={() => onUpdateTrack(track.id, { locked: !track.locked })}
                   title="قفل ترک"
-                  className={`p-1 rounded ${track.locked ? 'text-amber-400' : 'text-[#64748B] hover:text-white'}`}
+                  className={`p-1 rounded ${track.locked ? 'text-[#875000] bg-[#fff7e6]' : 'text-[#50677b] hover:text-[#183b53]'}`}
                 >
                   {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                 </button>
@@ -359,7 +394,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   <button
                     onClick={() => onDeleteTrack(track.id)}
                     title="حذف ترک"
-                    className="p-1 rounded text-[#475569] hover:text-rose-400"
+                    className="p-1 rounded text-[#647b8f] hover:text-[#a42d42]"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -373,17 +408,17 @@ export const Timeline: React.FC<TimelineProps> = ({
         <div
           ref={scrollRef}
           dir="ltr"
-          className="flex-1 overflow-auto relative bg-[#0A0D13]"
+          className="flex-1 overflow-auto relative bg-[#eef5fa]"
           onClick={() => onSelectClip(null)}
         >
           <div style={{ width: totalWidth }} className="relative min-h-full">
-            {/* Time Ruler */}
+            {/* Time Ruler (draggable scrubbing) */}
             <div
               onPointerDown={handleRulerDown}
               onPointerMove={handleRulerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="h-7 border-b border-[#1E2432] bg-[#0D1119] sticky top-0 z-20 cursor-ew-resize"
+              className="h-7 border-b border-[#c2dfed] bg-white sticky top-0 z-20 cursor-ew-resize"
             >
               {ticks.map((sec) => (
                 <div
@@ -391,10 +426,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                   style={{ left: sec * zoomPxPerSec }}
                   className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
                 >
-                  <span className="font-mono-num text-[9px] text-[#64748B] pl-1 pt-0.5 whitespace-nowrap">
+                  <span className="font-mono-num text-[9px] text-[#50677b] pl-1 pt-0.5 whitespace-nowrap">
                     {formatShortTime(sec)}
                   </span>
-                  <div className="w-px h-2 bg-[#252D3F]" />
+                  <div className="w-px h-2 bg-[#c2dfed]" />
                 </div>
               ))}
 
@@ -408,12 +443,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                     onSeek(mk.time);
                   }}
                   title={mk.label}
-                  className="absolute top-0 bottom-0 w-2 -ml-1 cursor-pointer group z-30"
+                  className="absolute top-0 bottom-0 w-2 -ml-1 cursor-pointer z-30"
                 >
-                  <div
-                    className="w-2.5 h-2.5 rounded-b-sm"
-                    style={{ backgroundColor: mk.color }}
-                  />
+                  <div className="w-2.5 h-2.5 rounded-b-sm" style={{ backgroundColor: mk.color }} />
                 </div>
               ))}
             </div>
@@ -426,7 +458,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                 <div
                   key={track.id}
                   style={{ height: track.height }}
-                  className={`relative border-b border-[#161B26] ${track.muted || track.hidden ? 'opacity-45' : ''}`}
+                  className={`relative border-b border-[#d9ebf4] bg-white/80 ${track.muted || track.hidden ? 'opacity-45' : ''}`}
                 >
                   {/* Subtitle cues rendered natively on subtitle track */}
                   {track.type === 'subtitle' &&
@@ -435,25 +467,55 @@ export const Timeline: React.FC<TimelineProps> = ({
                         key={cue.id}
                         style={{
                           left: cue.startTime * zoomPxPerSec,
-                          width: Math.max(16, (cue.endTime - cue.startTime) * zoomPxPerSec),
+                          width: Math.max(18, (cue.endTime - cue.startTime) * zoomPxPerSec),
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSeek(cue.startTime);
+                          onSelectSubtitleCue?.(cue.id);
                         }}
-                        title={cue.text}
-                        className="absolute top-1.5 bottom-1.5 rounded bg-sky-500/20 border border-sky-400/50 px-1.5 flex items-center overflow-hidden cursor-pointer hover:bg-sky-500/30"
+                        title={`${cue.text} (${cue.alignmentSource === 'estimated' ? 'تخمینی' : cue.alignmentSource === 'manual' ? 'دستی' : 'SRT'})`}
+                        className={`absolute top-1.5 bottom-1.5 rounded border px-1.5 flex items-center gap-1 overflow-hidden cursor-pointer ${
+                          cue.alignmentSource === 'estimated'
+                            ? 'bg-[#fff7e6] border-[#d9a043] text-[#875000]'
+                            : 'bg-[#e3f1f9] border-[#78b3d6] text-[#12618e]'
+                        }`}
                       >
-                        <span className="text-[10px] text-sky-100 truncate" dir="rtl">
+                        <Captions className="w-2.5 h-2.5 shrink-0" />
+                        <span className="text-[10px] truncate" dir="rtl">
                           {cue.text}
                         </span>
                       </div>
                     ))}
 
+                  {/* Skill overlay events rendered natively on motion track */}
+                  {track.type === 'motion' &&
+                    (project.skillEvents || []).map((ev) => (
+                      <button
+                        key={ev.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSeek(ev.startTime);
+                        }}
+                        title={`رویداد اسکیل: ${ev.kind} — ${ev.label}`}
+                        className="absolute bottom-1 h-4 rounded-sm border border-[#b99ae8] bg-[#f2ebfc] text-[#653bab] text-[9px] font-semibold px-1 flex items-center overflow-hidden whitespace-nowrap z-10"
+                        style={{
+                          left: ev.startTime * zoomPxPerSec,
+                          width: Math.max(24, (ev.endTime - ev.startTime) * zoomPxPerSec),
+                        }}
+                      >
+                        <span className="truncate" dir="rtl">
+                          {ev.label}
+                        </span>
+                      </button>
+                    ))}
+
                   {trackClips.map((clip) => {
                     const isSelected = clip.id === selectedClipId;
                     const widthPx = Math.max(18, clip.duration * zoomPxPerSec);
-                    const bars = isAudio ? generateWaveformBars(clip.waveformSeed || 21, Math.min(120, Math.max(12, Math.floor(widthPx / 5)))) : [];
+                    const barCount = Math.min(120, Math.max(12, Math.floor(widthPx / 5)));
+                    const realBars = isAudio ? getCachedWaveformBars(clip.srcUrl, barCount) : null;
+                    const bars = isAudio ? realBars || generateWaveformBars(clip.waveformSeed || 21, barCount) : [];
 
                     return (
                       <div
@@ -461,44 +523,44 @@ export const Timeline: React.FC<TimelineProps> = ({
                         style={{
                           left: clip.startTime * zoomPxPerSec,
                           width: widthPx,
-                          backgroundColor: `${clip.color}38`,
-                          borderColor: isSelected ? '#f8fafc' : clip.color,
+                          backgroundColor: `${clip.color}cc`,
+                          borderColor: isSelected ? '#183b53' : clip.color,
                         }}
                         onPointerDown={(e) => handleClipDown(e, clip, 'move')}
                         onPointerMove={handleClipMove}
                         onPointerUp={handlePointerUp}
                         onPointerCancel={handlePointerUp}
                         className={`absolute top-1 bottom-1 rounded border overflow-hidden cursor-grab active:cursor-grabbing flex items-center ${
-                          isSelected ? 'ring-1 ring-sky-400 z-10' : ''
+                          isSelected ? 'ring-2 ring-[#12618e] z-10' : ''
                         }`}
                       >
                         {/* Left trim handle */}
                         <div
                           onPointerDown={(e) => handleClipDown(e, clip, 'trim-left')}
-                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-white/60 z-20"
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize bg-black/20 hover:bg-white/60 z-20"
                         />
 
-                        {/* Audio waveform bars */}
+                        {/* Audio waveform bars (real PCM with fallback seed) */}
                         {isAudio && (
-                          <div className="absolute inset-0 flex items-center justify-between px-1 gap-px opacity-55 pointer-events-none">
+                          <div className="absolute inset-0 flex items-center justify-between px-1.5 gap-px opacity-50 pointer-events-none">
                             {bars.map((amp, i) => (
                               <div
                                 key={i}
-                                style={{ height: `${Math.round(amp * 78)}%`, backgroundColor: clip.color }}
-                                className="flex-1 rounded-[1px]"
+                                style={{ height: `${Math.max(10, Math.round(amp * 78))}%` }}
+                                className="flex-1 rounded-[1px] bg-white"
                               />
                             ))}
                           </div>
                         )}
 
-                        <span className="relative z-10 px-2 text-[10px] font-medium text-white truncate drop-shadow" dir="rtl">
+                        <span className="relative z-10 px-2 text-[10px] font-semibold text-white truncate drop-shadow-sm" dir="rtl">
                           {clip.name}
                         </span>
 
                         {/* Right trim handle */}
                         <div
                           onPointerDown={(e) => handleClipDown(e, clip, 'trim-right')}
-                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-white/60 z-20"
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize bg-black/20 hover:bg-white/60 z-20"
                         />
                       </div>
                     );
@@ -510,9 +572,9 @@ export const Timeline: React.FC<TimelineProps> = ({
             {/* Playhead Needle */}
             <div
               style={{ left: currentTime * zoomPxPerSec }}
-              className="absolute top-0 bottom-0 w-[1.5px] bg-sky-400 z-40 pointer-events-none shadow-[0_0_8px_rgba(56,189,248,0.85)]"
+              className="absolute top-0 bottom-0 w-[1.5px] bg-[#a42d42] z-40 pointer-events-none"
             >
-              <div className="w-2.5 h-2.5 -ml-[4px] bg-sky-400 rounded-b-sm" />
+              <div className="w-2.5 h-2.5 -ml-[4.2px] bg-[#a42d42] rounded-b-sm" />
             </div>
           </div>
         </div>

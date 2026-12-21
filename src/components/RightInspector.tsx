@@ -1,12 +1,15 @@
 import React, { useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
   Captions,
   Download,
+  Lock,
   Mic,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Sliders,
   Square,
   Trash2,
@@ -29,19 +32,19 @@ import {
 } from '../types/studio';
 import { AudioMeterReadings, previewAudioEffectChain } from '../utils/audioEngine';
 import { formatShortTime, makeId } from '../utils/formatters';
-import { applyMeteorologyGlossary, buildWordsForCue } from '../utils/subtitles';
+import { alignmentSourceLabel, applyMeteorologyGlossary, buildWordsForCue, isCueActive } from '../utils/subtitles';
 
-export type RightTab = 'panel' | 'color' | 'audio' | 'keyframes' | 'subtitles';
+export type RightInspectorTab = 'panel' | 'color' | 'audio' | 'keyframes' | 'subtitles';
 
 interface RightInspectorProps {
   project: StudioProject;
   currentTime: number;
   selectedPanelId: string | null;
   selectedClipId: string | null;
-  activeTab: RightTab;
+  activeTab: RightInspectorTab;
   audioMeters: AudioMeterReadings;
-  onChangeTab: (tab: RightTab) => void;
-  onUpdatePanel: (id: string, patch: Partial<ViewportPanel>) => void;
+  onChangeTab: (tab: RightInspectorTab) => void;
+  onUpdatePanel: (id: string, patch: Partial<ViewportPanel>, record?: boolean) => void;
   onAddPanelKeyframe: (panelId: string, prop: AnimatableProp, value: number, easing?: EasingType) => void;
   onDeletePanelKeyframe: (panelId: string, prop: AnimatableProp, kfId: string) => void;
   onUpdateClipAudio: (clipId: string, patch: Partial<NonNullable<StudioProject['clips'][number]['audio']>>) => void;
@@ -51,8 +54,10 @@ interface RightInspectorProps {
   onVoiceoverRecorded: (blob: Blob, duration: number) => void;
   onUpdateSubtitles: (cues: SubtitleCue[]) => void;
   onUpdateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
+  onLinkSubtitleText: (clipId: string, text: string) => void;
   onImportSubtitleFile: (file: File) => void;
   onExportSubtitle: (fmt: 'srt' | 'vtt' | 'ass') => void;
+  onUpdateSkillFrame: (patch: Partial<NonNullable<StudioProject['skillFrame']>>) => void;
   onSeek: (time: number) => void;
 }
 
@@ -87,18 +92,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onVoiceoverRecorded,
   onUpdateSubtitles,
   onUpdateSubtitleStyle,
+  onLinkSubtitleText,
   onImportSubtitleFile,
   onExportSubtitle,
+  onUpdateSkillFrame,
   onSeek,
 }) => {
   const [kfProp, setKfProp] = useState<AnimatableProp>('zoom');
   const [kfEasing, setKfEasing] = useState<EasingType>('ease-in-out');
   const [subSearch, setSubSearch] = useState('');
   const [subReplace, setSubReplace] = useState('');
+  const [linkText, setLinkText] = useState('');
+  const [linkClipId, setLinkClipId] = useState('');
   const [recording, setRecording] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordStartRef = useRef<number>(0);
   const subFileRef = useRef<HTMLInputElement>(null);
+
+  const audibleClips = project.clips.filter((c) => !!c.audio);
+  const linkedTarget = audibleClips.find((c) => c.id === (linkClipId || selectedClipId));
 
   const selectedPanel =
     project.panels.find((p) => p.id === selectedPanelId) || project.panels[0];
@@ -106,6 +118,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const activeAudioClip =
     project.clips.find((c) => c.id === selectedClipId && c.audio) ||
     project.clips.find((c) => c.audio);
+
+  const isCalibrated = !!selectedPanel?.calibratedMap;
+  const paletteLocked = isCalibrated || !!selectedPanel?.scientificGuard;
 
   const toggleMicRecord = async () => {
     if (recording && recorderRef.current) {
@@ -121,7 +136,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       rec.onstop = () => {
-        const blob = new Blob(chunks, { type: 'audio/webm' });
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
         const dur = Math.max(1, (Date.now() - recordStartRef.current) / 1000);
         onVoiceoverRecorded(blob, dur);
         stream.getTracks().forEach((tr) => tr.stop());
@@ -135,7 +150,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     }
   };
 
-  const tabs: Array<{ id: RightTab; label: string; icon: React.ReactNode }> = [
+  const tabs: Array<{ id: RightInspectorTab; label: string; icon: React.ReactNode }> = [
     { id: 'panel', label: 'پنل', icon: <Sliders className="w-3.5 h-3.5" /> },
     { id: 'color', label: 'تصویر', icon: <Camera className="w-3.5 h-3.5" /> },
     { id: 'audio', label: 'صوت', icon: <Volume2 className="w-3.5 h-3.5" /> },
@@ -172,7 +187,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const activeKfs = selectedPanel?.keyframes[kfProp] || [];
 
-  // Bezier preview points for SVG graph editor
   const bezierPath =
     kfEasing === 'linear'
       ? 'M 10 90 L 170 10'
@@ -184,17 +198,19 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             ? 'M 10 90 L 170 90 L 170 10'
             : 'M 10 90 C 75 90, 105 10, 170 10';
 
+  const meterPct = (db: number) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+
   return (
-    <aside className="flex flex-col h-full bg-[#0E1118] text-[#E6E9EF] min-w-0 select-none">
-      <div className="grid grid-cols-5 border-b border-[#1E2432] bg-[#0B0D12] shrink-0">
+    <aside className="flex flex-col h-full bg-white text-[#183b53] min-w-0 select-none border-r border-[#c2dfed]" dir="rtl">
+      <div className="grid grid-cols-5 border-b border-[#c2dfed] bg-[#f8f9fd] shrink-0">
         {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => onChangeTab(t.id)}
-            className={`py-2 px-1 flex flex-col items-center gap-1 text-[10px] font-medium transition-colors border-b-2 ${
+            className={`py-2 px-1 flex flex-col items-center gap-0.5 text-[10px] font-medium transition-colors border-b-2 ${
               activeTab === t.id
-                ? 'border-sky-500 text-sky-400 bg-[#111520]'
-                : 'border-transparent text-[#94A3B8] hover:text-[#E6E9EF] hover:bg-[#10131C]'
+                ? 'border-[#12618e] text-[#12618e] bg-white font-bold'
+                : 'border-transparent text-[#50677b] hover:text-[#183b53] hover:bg-[#eaf3f9]/60'
             }`}
           >
             {t.icon}
@@ -203,21 +219,28 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
         {activeTab === 'panel' && selectedPanel && (
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <label className="text-[11px] text-[#94A3B8]">نام و عنوان داخل پنل</label>
+              <label className="text-[11px] font-medium text-[#50677b]">نام و عنوان داخل پنل</label>
               <input
                 value={selectedPanel.labelTitle}
-                onChange={(e) => onUpdatePanel(selectedPanel.id, { labelTitle: e.target.value })}
-                className="w-full bg-[#151A24] border border-[#252D3F] rounded px-2 py-1.5 text-xs outline-none focus:border-sky-500"
+                onChange={(e) => onUpdatePanel(selectedPanel.id, { labelTitle: e.target.value }, false)}
+                className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-2 py-1.5 text-xs text-[#183b53] outline-none focus:border-[#12618e]"
               />
             </div>
 
+            {isCalibrated && (
+              <div className="flex items-center gap-1.5 text-[10px] text-[#08764e] bg-[#eaf8f1] border border-[#b4ddcb] rounded-lg p-2 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                آرشیو کالیبره‌شده فارس — مختصات WGS84 و رنگ قفل‌شده
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[10px] text-[#94A3B8]">نقشه هواشناسی</label>
+                <label className="text-[10px] text-[#50677b]">نقشه هواشناسی</label>
                 <select
                   value={selectedPanel.mapKey || 'synoptic_500'}
                   onChange={(e) => {
@@ -233,9 +256,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       validTime: meta.validTime,
                       colorbarPreset: meta.colorbar,
                       colorbarUnit: meta.unit,
+                      calibratedMap: undefined,
                     });
                   }}
-                  className="w-full bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-[11px] outline-none"
+                  className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded px-1.5 py-1 text-[11px] text-[#183b53] outline-none"
                 >
                   {(Object.keys(MAP_ASSET_PATHS) as MapAssetKey[]).map((mk) => (
                     <option key={mk} value={mk}>
@@ -245,13 +269,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] text-[#94A3B8]">گروه همگام (Linked)</label>
+                <label className="text-[10px] text-[#50677b]">گروه همگام (Linked)</label>
                 <select
                   value={selectedPanel.linkedGroupId || ''}
                   onChange={(e) =>
                     onUpdatePanel(selectedPanel.id, { linkedGroupId: e.target.value || null })
                   }
-                  className="w-full bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-[11px] outline-none"
+                  className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded px-1.5 py-1 text-[11px] text-[#183b53] outline-none"
                 >
                   <option value="">مستقل</option>
                   <option value="group-A">گروه A (همگام)</option>
@@ -261,12 +285,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
 
             {/* Independent Camera */}
-            <div className="pt-2 border-t border-[#1E2432] space-y-2">
+            <div className="pt-2 border-t border-[#d9ebf4] space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-sky-400">دوربین مستقل داخل پنل</span>
+                <span className="text-xs font-bold text-[#12618e]">دوربین مستقل داخل پنل</span>
                 <button
                   onClick={() => onAddPanelKeyframe(selectedPanel.id, 'zoom', selectedPanel.zoom, kfEasing)}
-                  className="text-[10px] text-amber-300 hover:underline"
+                  className="text-[10px] text-[#875000] font-semibold hover:underline"
                 >
                   + کی‌فریم در {formatShortTime(currentTime)}
                 </button>
@@ -274,8 +298,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <div>
                 <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-[#94A3B8]">زوم محتوا</span>
-                  <span className="font-mono-num">{selectedPanel.zoom.toFixed(2)}×</span>
+                  <span className="text-[#50677b]">زوم محتوا</span>
+                  <span className="font-mono-num font-semibold">{selectedPanel.zoom.toFixed(2)}×</span>
                 </div>
                 <input
                   type="range"
@@ -283,7 +307,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   max={5}
                   step={0.05}
                   value={selectedPanel.zoom}
-                  onChange={(e) => onUpdatePanel(selectedPanel.id, { zoom: Number(e.target.value) })}
+                  onChange={(e) => onUpdatePanel(selectedPanel.id, { zoom: Number(e.target.value) }, false)}
                   className="w-full studio-slider"
                 />
               </div>
@@ -291,7 +315,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-[#94A3B8]">Pan X</span>
+                    <span className="text-[#50677b]">Pan X</span>
                     <span className="font-mono-num">{selectedPanel.panX.toFixed(2)}</span>
                   </div>
                   <input
@@ -300,13 +324,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     max={1}
                     step={0.02}
                     value={selectedPanel.panX}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { panX: Number(e.target.value) })}
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { panX: Number(e.target.value) }, false)}
                     className="w-full studio-slider"
                   />
                 </div>
                 <div>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-[#94A3B8]">Pan Y</span>
+                    <span className="text-[#50677b]">Pan Y</span>
                     <span className="font-mono-num">{selectedPanel.panY.toFixed(2)}</span>
                   </div>
                   <input
@@ -315,15 +339,31 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     max={1}
                     step={0.02}
                     value={selectedPanel.panY}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { panY: Number(e.target.value) })}
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { panY: Number(e.target.value) }, false)}
                     className="w-full studio-slider"
                   />
                 </div>
               </div>
 
+              <div>
+                <div className="flex justify-between text-[10px] mb-1">
+                  <span className="text-[#50677b]">چرخش (Rotation)</span>
+                  <span className="font-mono-num">{selectedPanel.rotation}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={selectedPanel.rotation}
+                  onChange={(e) => onUpdatePanel(selectedPanel.id, { rotation: Number(e.target.value) }, false)}
+                  className="w-full studio-slider"
+                />
+              </div>
+
               <button
                 onClick={() => onUpdatePanel(selectedPanel.id, { zoom: 1, panX: 0, panY: 0, rotation: 0 })}
-                className="w-full py-1 rounded bg-[#161C29] hover:bg-[#1E2638] text-[11px] text-[#94A3B8] flex items-center justify-center gap-1"
+                className="w-full py-1.5 rounded-lg bg-[#f8f9fd] hover:bg-[#eaf3f9] border border-[#c2dfed] text-[11px] text-[#183b53] font-medium flex items-center justify-center gap-1"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>بازنشانی دوربین پنل</span>
@@ -331,12 +371,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
 
             {/* Frame styling */}
-            <div className="pt-2 border-t border-[#1E2432] space-y-2">
-              <div className="text-xs font-medium text-[#CBD5E1]">ظاهر کادر و ماسک</div>
+            <div className="pt-2 border-t border-[#d9ebf4] space-y-2">
+              <div className="text-xs font-bold text-[#183b53]">ظاهر کادر و ماسک</div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-[#94A3B8]">شفافیت</span>
+                    <span className="text-[#50677b]">شفافیت</span>
                     <span className="font-mono-num">{Math.round(selectedPanel.opacity * 100)}%</span>
                   </div>
                   <input
@@ -345,13 +385,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     max={1}
                     step={0.02}
                     value={selectedPanel.opacity}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { opacity: Number(e.target.value) })}
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { opacity: Number(e.target.value) }, false)}
                     className="w-full studio-slider"
                   />
                 </div>
                 <div>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-[#94A3B8]">گوشه گرد</span>
+                    <span className="text-[#50677b]">گوشه گرد</span>
                     <span className="font-mono-num">{selectedPanel.borderRadius}px</span>
                   </div>
                   <input
@@ -360,27 +400,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     max={48}
                     step={1}
                     value={selectedPanel.borderRadius}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderRadius: Number(e.target.value) })}
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderRadius: Number(e.target.value) }, false)}
                     className="w-full studio-slider"
                   />
                 </div>
               </div>
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#94A3B8]">رنگ و ضخامت حاشیه</span>
+                <span className="text-[#50677b]">رنگ و ضخامت حاشیه</span>
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
                     min={0}
                     max={12}
                     value={selectedPanel.borderWidth}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderWidth: Number(e.target.value) })}
-                    className="w-12 bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-0.5 font-mono-num text-[11px]"
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderWidth: Number(e.target.value) }, false)}
+                    className="w-12 bg-[#f8f9fd] border border-[#c2dfed] rounded px-1.5 py-0.5 font-mono-num text-[11px] text-[#183b53]"
                   />
                   <input
                     type="color"
                     value={selectedPanel.borderColor}
-                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderColor: e.target.value })}
-                    className="w-6 h-6 rounded border border-[#252D3F] bg-transparent cursor-pointer"
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { borderColor: e.target.value }, false)}
+                    className="w-6 h-6 rounded border border-[#c2dfed] bg-white cursor-pointer"
                   />
                 </div>
               </div>
@@ -390,7 +430,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     type="checkbox"
                     checked={selectedPanel.showColorbar}
                     onChange={(e) => onUpdatePanel(selectedPanel.id, { showColorbar: e.target.checked })}
-                    className="accent-sky-500"
+                    className="accent-[#12618e]"
                   />
                   <span>نمایش کالربار علمی</span>
                 </label>
@@ -399,42 +439,90 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     type="checkbox"
                     checked={selectedPanel.showGisOverlay}
                     onChange={(e) => onUpdatePanel(selectedPanel.id, { showGisOverlay: e.target.checked })}
-                    className="accent-emerald-500"
+                    className="accent-[#08764e]"
                   />
                   <span>لایه GIS</span>
                 </label>
               </div>
               <input
                 value={selectedPanel.panelText || ''}
-                onChange={(e) => onUpdatePanel(selectedPanel.id, { panelText: e.target.value })}
+                onChange={(e) => onUpdatePanel(selectedPanel.id, { panelText: e.target.value }, false)}
                 placeholder="زیرنویس یا برچسب مستقل داخل پنل..."
-                className="w-full bg-[#151A24] border border-[#252D3F] rounded px-2 py-1 text-xs outline-none focus:border-sky-500"
+                className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-2 py-1.5 text-xs text-[#183b53] outline-none focus:border-[#12618e]"
               />
             </div>
+
+            {project.skillFrame?.enabled && (
+              <div className="p-2.5 rounded-lg border border-[#c2dfed] bg-[#f8f9fd] space-y-2">
+                <div className="font-bold text-[#183b53]">قاب عمودی اسکیل</div>
+                <input
+                  value={project.skillFrame.headerTitle}
+                  onChange={(e) => onUpdateSkillFrame({ headerTitle: e.target.value })}
+                  placeholder="تیتر هدر"
+                  className="w-full px-2 py-1 rounded border border-[#c2dfed] bg-white text-[11px]"
+                />
+                <input
+                  value={project.skillFrame.headerChip}
+                  onChange={(e) => onUpdateSkillFrame({ headerChip: e.target.value })}
+                  placeholder="چیپ توضیحی"
+                  className="w-full px-2 py-1 rounded border border-[#c2dfed] bg-white text-[11px]"
+                />
+                <input
+                  value={project.skillFrame.footerBrand}
+                  onChange={(e) => onUpdateSkillFrame({ footerBrand: e.target.value })}
+                  placeholder="نام فوتر / برند"
+                  className="w-full px-2 py-1 rounded border border-[#c2dfed] bg-white text-[11px]"
+                />
+                <button
+                  onClick={() => onUpdateSkillFrame({ enabled: false })}
+                  className="w-full py-1 rounded border border-[#c2dfed] bg-white text-[#a42d42] text-[10px] font-medium"
+                >
+                  غیرفعال کردن قاب عمودی
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'color' && selectedPanel && (
           <div className="space-y-3">
-            <label className="flex items-center justify-between p-2 rounded bg-[#131722] border border-[#1E2432] cursor-pointer">
-              <div className="text-[11px]">
-                <div className="font-medium text-emerald-400">حفاظت علمی کالربار</div>
-                <div className="text-[10px] text-[#64748B]">جلوگیری از تغییر ناخواسته مقادیر نقشه</div>
+            <div
+              className={`p-2.5 rounded-lg border space-y-1 ${
+                paletteLocked
+                  ? 'border-[#b4ddcb] bg-[#eaf8f1] text-[#08764e]'
+                  : 'border-[#e6c486] bg-[#fff7e6] text-[#875000]'
+              }`}
+            >
+              <div className="flex items-center justify-between font-bold text-[11px]">
+                <span className="flex items-center gap-1.5">
+                  {isCalibrated ? <Lock className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  حفاظت علمی کالربار
+                </span>
+                {!isCalibrated && (
+                  <input
+                    type="checkbox"
+                    checked={selectedPanel.scientificGuard}
+                    onChange={(e) => onUpdatePanel(selectedPanel.id, { scientificGuard: e.target.checked })}
+                    className="accent-[#08764e]"
+                  />
+                )}
               </div>
-              <input
-                type="checkbox"
-                checked={selectedPanel.scientificGuard}
-                onChange={(e) => onUpdatePanel(selectedPanel.id, { scientificGuard: e.target.checked })}
-                className="accent-emerald-500"
-              />
-            </label>
+              <p className="text-[10px] leading-relaxed">
+                {isCalibrated
+                  ? 'رنگ و افکت برای نقشهٔ کالیبره‌شده فارس به‌صورت دائمی قفل است تا دادهٔ علمی تغییر نکند.'
+                  : paletteLocked
+                    ? 'جلوگیری از تغییر ناخواسته مقادیر نقشه. برای ویرایش تیک را بردارید.'
+                    : 'هشدار: تغییر رنگ ممکن است خوانش علمی نقشه را نادرست کند.'}
+              </p>
+            </div>
 
-            <div className="space-y-1">
-              <label className="text-[11px] text-[#94A3B8]">افکت بصری پنل</label>
+            <div className={`space-y-1 ${paletteLocked ? 'opacity-50 pointer-events-none' : ''}`}>
+              <label className="text-[11px] font-medium text-[#50677b]">افکت بصری پنل</label>
               <select
+                disabled={paletteLocked}
                 value={selectedPanel.effect}
                 onChange={(e) => onUpdatePanel(selectedPanel.id, { effect: e.target.value as EffectType })}
-                className="w-full bg-[#151A24] border border-[#252D3F] rounded px-2 py-1.5 text-xs outline-none"
+                className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-2 py-1.5 text-xs text-[#183b53] outline-none"
               >
                 <option value="none">بدون افکت</option>
                 <option value="gaussian-blur">تاری گاوسی</option>
@@ -444,26 +532,30 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </select>
             </div>
 
-            <div className="space-y-2.5">
+            <div className={`space-y-2.5 ${paletteLocked ? 'opacity-50 pointer-events-none' : ''}`}>
               {SLIDER_FIELDS.map((field) => (
                 <div key={field.key}>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#94A3B8]">{field.label}</span>
-                    <span className="font-mono-num text-[#CBD5E1]">{selectedPanel.adjustments[field.key]}</span>
+                    <span className="text-[#50677b]">{field.label}</span>
+                    <span className="font-mono-num text-[#183b53] font-medium">{selectedPanel.adjustments[field.key]}</span>
                   </div>
                   <input
                     type="range"
+                    disabled={paletteLocked}
                     min={field.min}
                     max={field.max}
                     value={selectedPanel.adjustments[field.key]}
                     onChange={(e) =>
-                      onUpdatePanel(selectedPanel.id, {
-                        scientificGuard: false,
-                        adjustments: {
-                          ...selectedPanel.adjustments,
-                          [field.key]: Number(e.target.value),
+                      onUpdatePanel(
+                        selectedPanel.id,
+                        {
+                          adjustments: {
+                            ...selectedPanel.adjustments,
+                            [field.key]: Number(e.target.value),
+                          },
                         },
-                      })
+                        false
+                      )
                     }
                     className="w-full studio-slider"
                   />
@@ -471,16 +563,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#1E2432]">
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#d9ebf4]">
               <button
-                onClick={() => onUpdatePanel(selectedPanel.id, { adjustments: { ...DEFAULT_ADJUSTMENTS }, effect: 'none', scientificGuard: true })}
-                className="py-1.5 rounded bg-[#161C29] hover:bg-[#1E273A] text-xs text-[#CBD5E1]"
+                onClick={() =>
+                  onUpdatePanel(selectedPanel.id, {
+                    adjustments: { ...DEFAULT_ADJUSTMENTS },
+                    effect: 'none',
+                    scientificGuard: true,
+                  })
+                }
+                className="py-1.5 rounded-lg bg-[#f8f9fd] hover:bg-[#eaf3f9] border border-[#c2dfed] text-xs text-[#183b53] font-medium"
               >
                 بازگشت به اصل
               </button>
               <button
                 onClick={onExportFramePng}
-                className="py-1.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-xs text-sky-300"
+                className="py-1.5 rounded-lg bg-[#e3f1f9] hover:bg-[#d2e8f5] border border-[#78b3d6] text-xs text-[#12618e] font-semibold"
               >
                 خروجی فریم PNG
               </button>
@@ -490,30 +588,31 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {activeTab === 'audio' && (
           <div className="space-y-3">
-            {/* Live Peak / LUFS meters */}
-            <div className="p-2.5 rounded bg-[#0B0D12] border border-[#1E2432] space-y-2">
+            {/* Measured PCM peak and RMS */}
+            <div className="p-2.5 rounded-lg bg-[#f8f9fd] border border-[#c2dfed] space-y-2">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#94A3B8]">Peak / LUFS متر</span>
-                <span className={`font-mono-num ${audioMeters.clipping ? 'text-rose-400' : 'text-emerald-400'}`}>
-                  {audioMeters.peakDb.toFixed(1)} dB · {audioMeters.lufsApprox.toFixed(1)} LUFS
+                <span className="font-bold text-[#183b53]">سطح واقعی صدا (PCM)</span>
+                <span className={`font-mono-num font-semibold ${audioMeters.clipping ? 'text-[#a42d42]' : 'text-[#08764e]'}`}>
+                  Peak {audioMeters.peakDb.toFixed(1)} · RMS {audioMeters.rmsDb.toFixed(1)} dB
                 </span>
               </div>
-              <div className="h-2.5 bg-[#161B26] rounded overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-75 ${
-                    audioMeters.clipping
-                      ? 'bg-rose-500'
-                      : audioMeters.peakDb > -8
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-500'
-                  }`}
-                  style={{ width: `${Math.max(4, Math.min(100, ((audioMeters.peakDb + 48) / 51) * 100))}%` }}
-                />
+              <div className="space-y-1">
+                <div className="h-2 bg-[#dcebf5] rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      audioMeters.clipping ? 'bg-[#a42d42]' : audioMeters.peakDb > -8 ? 'bg-[#875000]' : 'bg-[#08764e]'
+                    }`}
+                    style={{ width: `${meterPct(audioMeters.peakDb)}%` }}
+                  />
+                </div>
+                <div className="h-1.5 bg-[#dcebf5] rounded-full overflow-hidden">
+                  <div className="h-full bg-[#12618e] transition-all duration-75" style={{ width: `${meterPct(audioMeters.rmsDb)}%` }} />
+                </div>
               </div>
               <div>
                 <div className="flex justify-between text-[10px] mb-1">
-                  <span className="text-[#94A3B8]">ولوم مستر (Master)</span>
-                  <span className="font-mono-num">{project.audioMasterDb.toFixed(1)} dB</span>
+                  <span className="text-[#50677b]">ولوم مستر (Master)</span>
+                  <span className="font-mono-num font-semibold">{project.audioMasterDb.toFixed(1)} dB</span>
                 </div>
                 <input
                   type="range"
@@ -527,14 +626,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
             </div>
 
-            {activeAudioClip && activeAudioClip.audio && (
-              <div className="space-y-2.5 pt-1 border-t border-[#1E2432]">
-                <div className="text-[11px] font-medium text-sky-400 truncate">
+            {activeAudioClip && activeAudioClip.audio ? (
+              <div className="space-y-2.5 pt-1 border-t border-[#d9ebf4]">
+                <div className="text-[11px] font-bold text-[#12618e] truncate">
                   {activeAudioClip.name}
                 </div>
                 <div>
                   <div className="flex justify-between text-[10px] mb-1">
-                    <span className="text-[#94A3B8]">حجم صوت (dB)</span>
+                    <span className="text-[#50677b]">حجم صوت (dB)</span>
                     <span className="font-mono-num">{activeAudioClip.audio.volumeDb.toFixed(1)} dB</span>
                   </div>
                   <input
@@ -547,10 +646,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     className="w-full studio-slider"
                   />
                 </div>
+                <div>
+                  <div className="flex justify-between text-[10px] mb-1">
+                    <span className="text-[#50677b]">پنینگ (L/R)</span>
+                    <span className="font-mono-num">{activeAudioClip.audio.pan.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={activeAudioClip.audio.pan}
+                    onChange={(e) => onUpdateClipAudio(activeAudioClip.id, { pan: Number(e.target.value) })}
+                    className="w-full studio-slider"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <div className="flex justify-between text-[10px] mb-1">
-                      <span className="text-[#94A3B8]">Fade In</span>
+                      <span className="text-[#50677b]">Fade In</span>
                       <span className="font-mono-num">{activeAudioClip.audio.fadeIn.toFixed(1)}s</span>
                     </div>
                     <input
@@ -565,7 +679,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </div>
                   <div>
                     <div className="flex justify-between text-[10px] mb-1">
-                      <span className="text-[#94A3B8]">Fade Out</span>
+                      <span className="text-[#50677b]">Fade Out</span>
                       <span className="font-mono-num">{activeAudioClip.audio.fadeOut.toFixed(1)}s</span>
                     </div>
                     <input
@@ -580,7 +694,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </div>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] text-[#94A3B8]">فیلتر رنگ صدا</label>
+                  <label className="text-[10px] text-[#50677b]">فیلتر رنگ صدا</label>
                   <select
                     value={activeAudioClip.audio.voiceFilter}
                     onChange={(e) =>
@@ -588,7 +702,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         voiceFilter: e.target.value as NonNullable<StudioProject['clips'][number]['audio']>['voiceFilter'],
                       })
                     }
-                    className="w-full bg-[#151A24] border border-[#252D3F] rounded px-2 py-1 text-xs outline-none"
+                    className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-2 py-1 text-xs text-[#183b53] outline-none"
                   >
                     <option value="none">طبیعی</option>
                     <option value="warm">گرم (گویندگی استودیویی)</option>
@@ -600,7 +714,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {(['eqLowDb', 'eqMidDb', 'eqHighDb'] as const).map((eqk, i) => (
                     <div key={eqk} className="text-center">
-                      <div className="text-[10px] text-[#94A3B8]">{['بم', 'میانی', 'زیر'][i]}</div>
+                      <div className="text-[10px] text-[#50677b]">{['بم', 'میانی', 'زیر'][i]}</div>
                       <input
                         type="range"
                         min={-12}
@@ -618,7 +732,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       type="checkbox"
                       checked={activeAudioClip.audio.compressorEnabled}
                       onChange={(e) => onUpdateClipAudio(activeAudioClip.id, { compressorEnabled: e.target.checked })}
-                      className="accent-sky-500"
+                      className="accent-[#12618e]"
                     />
                     <span>کمپرسور</span>
                   </label>
@@ -627,35 +741,56 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       type="checkbox"
                       checked={activeAudioClip.audio.duckingEnabled}
                       onChange={(e) => onUpdateClipAudio(activeAudioClip.id, { duckingEnabled: e.target.checked })}
-                      className="accent-amber-500"
+                      className="accent-[#875000]"
                     />
                     <span>Auto-Ducking</span>
                   </label>
                 </div>
+                {activeAudioClip.audio.duckingEnabled && (
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-1">
+                      <span className="text-[#50677b]">کاهش هنگام گفتار</span>
+                      <span className="font-mono-num">{activeAudioClip.audio.duckingAmountDb} dB</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-24}
+                      max={-2}
+                      step={1}
+                      value={activeAudioClip.audio.duckingAmountDb}
+                      onChange={(e) => onUpdateClipAudio(activeAudioClip.id, { duckingAmountDb: Number(e.target.value) })}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                )}
                 <button
                   onClick={() => void previewAudioEffectChain(activeAudioClip.audio || DEFAULT_AUDIO_EFFECTS)}
-                  className="w-full py-1.5 rounded bg-[#182030] hover:bg-[#212C42] border border-[#29354E] text-xs text-sky-300"
+                  className="w-full py-1.5 rounded-lg bg-[#e3f1f9] hover:bg-[#d2e8f5] border border-[#78b3d6] text-xs text-[#12618e] font-semibold"
                 >
                   پیش‌نمایش زنجیره افکت صوتی
                 </button>
               </div>
+            ) : (
+              <div className="p-3 rounded-lg border border-[#d9ebf4] bg-[#f8f9fd] text-[11px] text-[#50677b] text-center">
+                یک کلیپ صوتی یا ویدئویی روی تایم‌لاین اضافه یا انتخاب کنید تا کنترل‌های اکولایزر و Auto-Ducking باز شود.
+              </div>
             )}
 
-            <div className="pt-2 border-t border-[#1E2432] grid grid-cols-2 gap-2">
+            <div className="pt-2 border-t border-[#d9ebf4] grid grid-cols-2 gap-2">
               <button
                 onClick={() => void toggleMicRecord()}
-                className={`py-2 rounded text-xs font-medium flex items-center justify-center gap-1.5 ${
+                className={`py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border ${
                   recording
-                    ? 'bg-rose-500/25 text-rose-300 border border-rose-500/50'
-                    : 'bg-[#161C29] hover:bg-[#1E2638] text-[#E6E9EF] border border-[#252D3F]'
+                    ? 'bg-[#fbe9ec] text-[#a42d42] border-[#a42d42]'
+                    : 'bg-[#f8f9fd] hover:bg-[#eaf3f9] text-[#183b53] border-[#c2dfed]'
                 }`}
               >
-                {recording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {recording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-[#a42d42]" />}
                 <span>{recording ? 'توقف ضبط' : 'ضبط گویندگی'}</span>
               </button>
               <button
                 onClick={onExportWav}
-                className="py-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-medium flex items-center justify-center gap-1.5"
+                className="py-2 rounded-lg bg-[#eaf8f1] hover:bg-[#d7f0e3] border border-[#b4ddcb] text-[#08764e] text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>خروجی WAV</span>
@@ -668,11 +803,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[10px] text-[#94A3B8]">پارامتر انیمیشن</label>
+                <label className="text-[10px] text-[#50677b]">پارامتر انیمیشن</label>
                 <select
                   value={kfProp}
                   onChange={(e) => setKfProp(e.target.value as AnimatableProp)}
-                  className="w-full bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-xs outline-none"
+                  className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-1.5 py-1 text-xs text-[#183b53] outline-none"
                 >
                   <option value="zoom">Zoom</option>
                   <option value="panX">Pan X</option>
@@ -683,11 +818,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] text-[#94A3B8]">منحنی حرکت (Easing)</label>
+                <label className="text-[10px] text-[#50677b]">منحنی حرکت (Easing)</label>
                 <select
                   value={kfEasing}
                   onChange={(e) => setKfEasing(e.target.value as EasingType)}
-                  className="w-full bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-xs outline-none"
+                  className="w-full bg-[#f8f9fd] border border-[#c2dfed] rounded-lg px-1.5 py-1 text-xs text-[#183b53] outline-none"
                 >
                   <option value="linear">Linear</option>
                   <option value="ease-in">Ease In</option>
@@ -700,21 +835,21 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
 
             {/* Graph Editor SVG Preview */}
-            <div className="p-2 rounded bg-[#0B0D12] border border-[#1E2432]">
-              <div className="text-[10px] text-[#64748B] mb-1">نمودار شتاب (Graph Editor)</div>
+            <div className="p-2.5 rounded-lg bg-[#f8f9fd] border border-[#c2dfed]">
+              <div className="text-[10px] font-semibold text-[#50677b] mb-1">نمودار شتاب (Graph Editor)</div>
               <svg viewBox="0 0 180 100" className="w-full h-24">
-                <line x1="10" y1="90" x2="170" y2="90" stroke="#1E2432" strokeWidth="1" />
-                <line x1="10" y1="10" x2="10" y2="90" stroke="#1E2432" strokeWidth="1" />
-                <line x1="10" y1="50" x2="170" y2="50" stroke="#1E2432" strokeWidth="0.6" strokeDasharray="3 3" />
-                <path d={bezierPath} fill="none" stroke="#38bdf8" strokeWidth="2.5" />
-                <circle cx="10" cy="90" r="4" fill="#f59e0b" />
-                <circle cx="170" cy="10" r="4" fill="#f59e0b" />
+                <line x1="10" y1="90" x2="170" y2="90" stroke="#c2dfed" strokeWidth="1" />
+                <line x1="10" y1="10" x2="10" y2="90" stroke="#c2dfed" strokeWidth="1" />
+                <line x1="10" y1="50" x2="170" y2="50" stroke="#c2dfed" strokeWidth="0.6" strokeDasharray="3 3" />
+                <path d={bezierPath} fill="none" stroke="#12618e" strokeWidth="2.5" />
+                <circle cx="10" cy="90" r="4" fill="#875000" />
+                <circle cx="170" cy="10" r="4" fill="#875000" />
               </svg>
             </div>
 
             <button
               onClick={() => onAddPanelKeyframe(selectedPanel.id, kfProp, getPanelPropVal(selectedPanel, kfProp), kfEasing)}
-              className="w-full py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-medium flex items-center justify-center gap-1"
+              className="w-full py-1.5 rounded-lg bg-[#fff7e6] hover:bg-[#feeccd] border border-[#d9a043] text-[#875000] text-xs font-semibold flex items-center justify-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>ثبت کی‌فریم در {formatShortTime(currentTime)}</span>
@@ -722,7 +857,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
             <div className="space-y-1.5">
               {activeKfs.length === 0 ? (
-                <div className="text-[11px] text-[#64748B] text-center py-4">
+                <div className="text-[11px] text-[#647b8f] text-center py-4">
                   کی‌فریمی برای این پارامتر ثبت نشده است.
                 </div>
               ) : (
@@ -732,17 +867,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <div
                       key={kf.id}
                       onClick={() => onSeek(kf.time)}
-                      className="p-2 rounded bg-[#131722] border border-[#1E2432] hover:border-amber-500/40 flex items-center justify-between gap-2 cursor-pointer text-[11px]"
+                      className="p-2 rounded-lg bg-[#f8f9fd] border border-[#c2dfed] hover:border-[#875000] flex items-center justify-between gap-2 cursor-pointer text-[11px]"
                     >
-                      <span className="font-mono-num text-amber-300">{formatShortTime(kf.time)}</span>
-                      <span className="font-mono-num text-[#E6E9EF]">{kf.value.toFixed(2)}</span>
-                      <span className="text-[#64748B]">{kf.easing}</span>
+                      <span className="font-mono-num text-[#875000] font-semibold">{formatShortTime(kf.time)}</span>
+                      <span className="font-mono-num text-[#183b53]">{kf.value.toFixed(2)}</span>
+                      <span className="text-[#50677b]">{kf.easing}</span>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           onDeletePanelKeyframe(selectedPanel.id, kfProp, kf.id);
                         }}
-                        className="text-[#64748B] hover:text-rose-400"
+                        className="text-[#50677b] hover:text-[#a42d42]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -765,56 +900,132 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               }}
               className="hidden"
             />
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-4 gap-1">
               <button
                 onClick={() => subFileRef.current?.click()}
-                className="py-1.5 rounded bg-[#151A24] hover:bg-[#1D2434] border border-[#252D3F] text-[10px] flex items-center justify-center gap-1"
+                className="py-1.5 rounded bg-[#e3f1f9] hover:bg-[#d2e8f5] border border-[#78b3d6] text-[#12618e] text-[10px] font-semibold flex items-center justify-center gap-0.5"
               >
                 <Upload className="w-3 h-3" />
                 <span>ورود</span>
               </button>
               <button
                 onClick={() => onExportSubtitle('srt')}
-                className="py-1.5 rounded bg-[#151A24] hover:bg-[#1D2434] border border-[#252D3F] text-[10px]"
+                className="py-1.5 rounded bg-[#f8f9fd] hover:bg-[#eaf3f9] border border-[#c2dfed] text-[10px] font-mono-num font-semibold"
               >
                 SRT
               </button>
               <button
-                onClick={() => onExportSubtitle('ass')}
-                className="py-1.5 rounded bg-[#151A24] hover:bg-[#1D2434] border border-[#252D3F] text-[10px]"
+                onClick={() => onExportSubtitle('vtt')}
+                className="py-1.5 rounded bg-[#f8f9fd] hover:bg-[#eaf3f9] border border-[#c2dfed] text-[10px] font-mono-num font-semibold"
               >
-                ASS / VTT
+                VTT
+              </button>
+              <button
+                onClick={() => onExportSubtitle('ass')}
+                className="py-1.5 rounded bg-[#f8f9fd] hover:bg-[#eaf3f9] border border-[#c2dfed] text-[10px] font-mono-num font-semibold"
+              >
+                ASS
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2 text-[10px]">
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={project.subtitleStyle.karaokeMode}
-                  onChange={(e) => onUpdateSubtitleStyle({ karaokeMode: e.target.checked })}
-                  className="accent-sky-500"
-                />
-                <span>Karaoke</span>
-              </label>
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={project.subtitleStyle.showBilingual}
-                  onChange={(e) => onUpdateSubtitleStyle({ showBilingual: e.target.checked })}
-                  className="accent-sky-500"
-                />
-                <span>دوزبانه</span>
-              </label>
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={project.subtitleStyle.persianDigits}
-                  onChange={(e) => onUpdateSubtitleStyle({ persianDigits: e.target.checked })}
-                  className="accent-sky-500"
-                />
-                <span>اعداد فارسی</span>
-              </label>
+            <details className="p-2 rounded-lg border border-[#c2dfed] bg-[#f8f9fd] text-xs space-y-2">
+              <summary className="cursor-pointer font-semibold text-[#12618e]">اتصال زیرنویس به گویندگی یا ویدئو</summary>
+              <select
+                aria-label="کلیپ مقصد زیرنویس"
+                value={linkedTarget?.id || ''}
+                className="w-full mt-1.5 bg-white border border-[#c2dfed] rounded p-1 text-[11px]"
+                onChange={(e) => setLinkClipId(e.target.value)}
+              >
+                <option value="">کلیپ صدادار را انتخاب کنید</option>
+                {audibleClips.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} · {formatShortTime(c.startTime)}
+                  </option>
+                ))}
+              </select>
+              <textarea
+                aria-label="متن SRT یا VTT زمان‌بندی‌شده"
+                rows={3}
+                dir="auto"
+                value={linkText}
+                maxLength={1_000_000}
+                onChange={(e) => setLinkText(e.target.value)}
+                placeholder="متن SRT یا VTT زمان‌بندی‌شده را اینجا بچسبانید..."
+                className="w-full bg-white border border-[#c2dfed] rounded p-1.5 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!linkedTarget || !linkText.trim()}
+                className="w-full rounded bg-[#12618e] hover:bg-[#0e4e73] text-white font-semibold px-2 py-1.5 text-[11px] disabled:opacity-45"
+                onClick={() => {
+                  if (linkedTarget) onLinkSubtitleText(linkedTarget.id, linkText);
+                }}
+              >
+                اتصال زمان‌های زیرنویس به کلیپ
+              </button>
+            </details>
+
+            <div className="p-2 rounded-lg bg-[#f8f9fd] border border-[#c2dfed] space-y-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-[#50677b]">اندازه فونت</span>
+                    <span className="font-mono-num">{project.subtitleStyle.fontSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={22}
+                    max={72}
+                    value={project.subtitleStyle.fontSize}
+                    onChange={(e) => onUpdateSubtitleStyle({ fontSize: Number(e.target.value) })}
+                    className="w-full studio-slider"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-[#50677b]">موقعیت عمودی</span>
+                    <span className="font-mono-num">{project.subtitleStyle.positionY.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={0.94}
+                    step={0.01}
+                    value={project.subtitleStyle.positionY}
+                    onChange={(e) => onUpdateSubtitleStyle({ positionY: Number(e.target.value) })}
+                    className="w-full studio-slider"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2.5 text-[10px]">
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={project.subtitleStyle.karaokeMode}
+                    onChange={(e) => onUpdateSubtitleStyle({ karaokeMode: e.target.checked })}
+                    className="accent-[#12618e]"
+                  />
+                  <span>Karaoke</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={project.subtitleStyle.showBilingual}
+                    onChange={(e) => onUpdateSubtitleStyle({ showBilingual: e.target.checked })}
+                    className="accent-[#12618e]"
+                  />
+                  <span>دوزبانه</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={project.subtitleStyle.persianDigits}
+                    onChange={(e) => onUpdateSubtitleStyle({ persianDigits: e.target.checked })}
+                    className="accent-[#12618e]"
+                  />
+                  <span>اعداد فارسی</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex gap-1">
@@ -823,27 +1034,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onUpdateSubtitles(
                     project.subtitles.map((c) => {
                       const text = applyMeteorologyGlossary(c.text);
-                      return { ...c, text, words: buildWordsForCue(text, c.startTime, c.endTime) };
+                      return {
+                        ...c,
+                        text,
+                        words: buildWordsForCue(text, c.startTime, c.endTime, c.timingEstimated ?? true),
+                      };
                     })
                   )
                 }
-                className="flex-1 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px]"
+                className="flex-1 py-1.5 rounded bg-[#e3f1f9] hover:bg-[#d2e8f5] border border-[#78b3d6] text-[#12618e] font-semibold text-[10px]"
               >
                 اصلاح لغات هواشناسی
               </button>
               <button
                 onClick={() => {
+                  const start = currentTime;
+                  const end = Math.min(project.duration, currentTime + 4);
                   const cue: SubtitleCue = {
                     id: makeId('sub'),
-                    startTime: currentTime,
-                    endTime: Math.min(project.duration, currentTime + 4),
+                    startTime: start,
+                    endTime: end,
                     text: 'متن زیرنویس جدید فارسی',
                     panelId: null,
-                    words: buildWordsForCue('متن زیرنویس جدید فارسی', currentTime, currentTime + 4),
+                    alignmentSource: 'manual',
+                    timingEstimated: true,
+                    words: buildWordsForCue('متن زیرنویس جدید فارسی', start, end, true),
                   };
                   onUpdateSubtitles([...project.subtitles, cue].sort((a, b) => a.startTime - b.startTime));
                 }}
-                className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px]"
+                className="px-2.5 py-1.5 rounded bg-[#eaf8f1] hover:bg-[#d7f0e3] border border-[#b4ddcb] text-[#08764e] font-semibold text-[10px]"
               >
                 + افزودن
               </button>
@@ -854,13 +1073,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 value={subSearch}
                 onChange={(e) => setSubSearch(e.target.value)}
                 placeholder="جست‌وجو..."
-                className="bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-[10px] outline-none"
+                className="bg-[#f8f9fd] border border-[#c2dfed] rounded px-1.5 py-1 text-[10px] outline-none"
               />
               <input
                 value={subReplace}
                 onChange={(e) => setSubReplace(e.target.value)}
                 placeholder="جایگزینی..."
-                className="bg-[#151A24] border border-[#252D3F] rounded px-1.5 py-1 text-[10px] outline-none"
+                className="bg-[#f8f9fd] border border-[#c2dfed] rounded px-1.5 py-1 text-[10px] outline-none"
               />
               <button
                 onClick={() => {
@@ -868,11 +1087,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onUpdateSubtitles(
                     project.subtitles.map((c) => {
                       const next = c.text.replaceAll(subSearch, subReplace);
-                      return { ...c, text: next, words: buildWordsForCue(next, c.startTime, c.endTime) };
+                      return {
+                        ...c,
+                        text: next,
+                        words: buildWordsForCue(next, c.startTime, c.endTime, c.timingEstimated ?? true),
+                      };
                     })
                   );
                 }}
-                className="bg-[#1D2535] hover:bg-[#263046] rounded text-[10px]"
+                className="bg-[#eaf3f9] hover:bg-[#dcebf5] border border-[#c2dfed] rounded text-[10px] font-semibold text-[#183b53]"
               >
                 اعمال
               </button>
@@ -880,27 +1103,49 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
             <div className="space-y-1.5">
               {project.subtitles.map((cue) => {
-                const isActive = currentTime >= cue.startTime && currentTime <= cue.endTime;
+                const isActive = isCueActive(cue, currentTime);
+                const estimated = cue.alignmentSource === 'estimated';
                 return (
                   <div
                     key={cue.id}
-                    className={`p-2 rounded border space-y-1 ${
-                      isActive ? 'bg-sky-500/10 border-sky-500/50' : 'bg-[#131722] border-[#1E2432]'
+                    className={`p-2 rounded-lg border space-y-1 ${
+                      isActive
+                        ? 'bg-[#e3f1f9] border-[#12618e]'
+                        : estimated
+                          ? 'bg-[#fffaf0] border-[#e6c486]'
+                          : 'bg-[#f8f9fd] border-[#c2dfed]'
                     }`}
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono-num">
                       <button
                         onClick={() => onSeek(cue.startTime)}
-                        className="text-sky-400 hover:underline"
+                        className="text-[#12618e] hover:underline font-semibold"
                       >
                         {formatShortTime(cue.startTime)} → {formatShortTime(cue.endTime)}
                       </button>
-                      <button
-                        onClick={() => onUpdateSubtitles(project.subtitles.filter((s) => s.id !== cue.id))}
-                        className="text-[#64748B] hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`font-sans font-semibold ${estimated ? 'text-[#875000]' : 'text-[#0e697b]'}`}
+                          title={alignmentSourceLabel(cue.alignmentSource)}
+                        >
+                          {estimated ? (
+                            <span className="inline-flex items-center gap-0.5">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              تخمینی
+                            </span>
+                          ) : cue.alignmentSource === 'manual' ? (
+                            'دستی'
+                          ) : (
+                            'SRT'
+                          )}
+                        </span>
+                        <button
+                          onClick={() => onUpdateSubtitles(project.subtitles.filter((s) => s.id !== cue.id))}
+                          className="text-[#50677b] hover:text-[#a42d42]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                     <textarea
                       value={cue.text}
@@ -910,16 +1155,50 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         onUpdateSubtitles(
                           project.subtitles.map((s) =>
                             s.id === cue.id
-                              ? { ...s, text, words: buildWordsForCue(text, s.startTime, s.endTime) }
+                              ? {
+                                  ...s,
+                                  text,
+                                  alignmentSource: 'manual',
+                                  timingEstimated: true,
+                                  words: buildWordsForCue(text, s.startTime, s.endTime, true),
+                                }
                               : s
                           )
                         );
                       }}
-                      className="w-full bg-[#0C0F16] border border-[#222938] rounded p-1.5 text-[11px] leading-snug outline-none resize-none focus:border-sky-500"
+                      className="w-full bg-white border border-[#d9ebf4] rounded p-1.5 text-[11px] text-[#183b53] leading-snug outline-none resize-none focus:border-[#12618e]"
                     />
+                    <button
+                      onClick={() =>
+                        onUpdateSubtitles(
+                          project.subtitles.map((s) =>
+                            s.id === cue.id
+                              ? {
+                                  ...s,
+                                  text: applyMeteorologyGlossary(s.text),
+                                  words: buildWordsForCue(
+                                    applyMeteorologyGlossary(s.text),
+                                    s.startTime,
+                                    s.endTime,
+                                    s.timingEstimated ?? true
+                                  ),
+                                }
+                              : s
+                          )
+                        )
+                      }
+                      className="text-[10px] text-[#12618e] hover:underline"
+                    >
+                      اصلاح اصطلاحات هواشناسی
+                    </button>
                   </div>
                 );
               })}
+              {project.subtitles.length === 0 && (
+                <div className="text-center text-[11px] text-[#647b8f] py-4">
+                  هنوز خط زیرنویسی اضافه نشده است.
+                </div>
+              )}
             </div>
           </div>
         )}
