@@ -1,3 +1,4 @@
+import weatherMotionHtml from './weather-motion.html?raw';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -47,7 +48,7 @@ import {
   TrackType,
   ViewportPanel,
 } from './types/studio';
-import { computeAudioMeters, exportTimelineWavBlob } from './utils/audioEngine';
+import { computeAudioMeters, exportTimelineWavBlob, scheduleTimelineAudio } from './utils/audioEngine';
 import { renderFrameToCanvas } from './utils/canvasRenderer';
 import { clamp, makeId } from './utils/formatters';
 import {
@@ -68,7 +69,13 @@ import {
 } from './utils/subtitles';
 
 export default function App() {
-  const [project, setProject] = useState<StudioProject>(() => createDefaultProject());
+  const [project, setProject] = useState<StudioProject>(() => {
+    const base = createDefaultProject();
+    return {...base, id: 'metstat-ava-workspace-v1', name: 'پروژهٔ جدید آوا استودیو', description: '', duration: 30,
+      panels: base.panels.map(panel => ({...panel, title: '', mapKey: undefined})), layoutScenes: [],
+      clips: [], subtitles: [], markers: [], mediaAssets: [], customGeoJson: [],
+      gisLayers: base.gisLayers.map(layer => ({...layer, enabled: false}))};
+  });
   const [historyPast, setHistoryPast] = useState<StudioProject[]>([]);
   const [historyFuture, setHistoryFuture] = useState<StudioProject[]>([]);
   const { isInstallable, isInstalled, install } = usePWAInstall();
@@ -90,6 +97,11 @@ export default function App() {
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [zoomPxPerSec, setZoomPxPerSec] = useState(11);
   const [exportOpen, setExportOpen] = useState(false);
+  const [motionOpen, setMotionOpen] = useState(false);
+  const [motionFile, setMotionFile] = useState<{ name: string; url: string } | null>(null);
+  const motionDoc = useMemo(() => weatherMotionHtml.replace('__AVA_PARENT_ORIGIN__', window.location.origin), []);
+  useEffect(() => () => { if (motionFile) URL.revokeObjectURL(motionFile.url); }, [motionFile]);
+  const motionFrameRef = useRef<HTMLIFrameElement>(null);
   const [snapshots, setSnapshots] = useState<ProjectSnapshot[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -178,6 +190,25 @@ export default function App() {
 
     urls.forEach((url) => {
       if (imageCacheRef.current.has(url)) return;
+      if (project.mediaAssets.some((a) => a.url === url && a.kind === 'video')) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = 'auto';
+        v.onloadeddata = () => {
+          // Expose the image-like fields the renderer reads
+          Object.defineProperties(v, {
+            naturalWidth: { get: () => v.videoWidth },
+            naturalHeight: { get: () => v.videoHeight },
+            complete: { get: () => v.readyState >= 2 },
+          });
+          imageCacheRef.current.set(url, v as unknown as HTMLImageElement);
+          setCacheVersion((n) => n + 1);
+        };
+        v.onseeked = () => setCacheVersion((n) => n + 1);
+        v.src = url;
+        return;
+      }
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
@@ -212,6 +243,17 @@ export default function App() {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, playbackRate, loopEnabled, project.duration]);
+
+  // Real audio playback during preview (restarts on play, rate or clip change)
+  const timeRef = useRef(currentTime);
+  timeRef.current = currentTime;
+  useEffect(() => {
+    if (!isPlaying) return;
+    const ctx = new AudioContext();
+    void scheduleTimelineAudio(ctx, ctx.destination, project.clips, project.tracks,
+      timeRef.current, project.duration, project.audioMasterDb, playbackRate);
+    return () => void ctx.close();
+  }, [isPlaying, playbackRate, project.clips, project.tracks, project.audioMasterDb, project.duration]);
 
   // Autosave to IndexedDB debounced
   useEffect(() => {
@@ -594,6 +636,11 @@ export default function App() {
         });
 
         if (kind === 'audio') {
+          const audioSeconds = await new Promise<number>((resolve) => {
+            const a = new Audio(url);
+            a.onloadedmetadata = () => resolve(Number.isFinite(a.duration) ? a.duration : 20);
+            a.onerror = () => resolve(20);
+          });
           commitProject((prev) => {
             const audioTrack = prev.tracks.find((t) => t.type === 'voiceover' || t.type === 'audio') || prev.tracks[0];
             return {
@@ -605,7 +652,7 @@ export default function App() {
                   trackId: audioTrack.id,
                   name: file.name,
                   startTime: currentTime,
-                  duration: 20,
+                  duration: audioSeconds,
                   trimStart: 0,
                   mediaAssetId: asset.id,
                   srcUrl: url,
@@ -629,6 +676,21 @@ export default function App() {
     },
     [commitProject, currentTime, showToast]
   );
+
+  // The weather motion studio hands its finished clip to the media library
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const file = e.data?.avaMotion;
+      if (e.origin !== 'null' || e.source !== motionFrameRef.current?.contentWindow || !(file instanceof File) ||
+          !file.size || file.size > 60_000_000 || !/^ava_weather_\d+\.(mp4|webm)$/.test(file.name) ||
+          !['video/mp4', 'video/webm'].includes(file.type)) return;
+      setMotionFile({ name: file.name, url: URL.createObjectURL(file) });
+      setLeftTab('media');
+      void handleImportFiles([file] as unknown as Parameters<typeof handleImportFiles>[0]);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [handleImportFiles]);
 
   const handleAssignAssetToPanel = useCallback(
     (asset: MediaAsset) => {
@@ -953,15 +1015,13 @@ export default function App() {
               <span>نصب اپ</span>
             </button>
           )}
-          <a
-            href="/api/download-16-md"
-            download="AVA_STUDIO_16_FILES.md"
-            title="دانلود یکجای ۱۶ فایل کد اصلی (MD)"
-            className="px-2.5 py-1.5 rounded bg-[#161C29] hover:bg-[#1F293B] border border-[#252D3F] text-sky-300 text-xs flex items-center gap-1.5 whitespace-nowrap"
+
+          <button
+            onClick={() => { setIsPlaying(false); setMotionOpen(true); }}
+            className="px-2.5 py-1.5 rounded bg-[#161C29] hover:bg-[#1F293B] border border-[#252D3F] text-xs whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>کد ۱۶ فایل (MD)</span>
-          </a>
+            موشن هواشناسی
+          </button>
           <button
             onClick={() => void handleSaveManual()}
             title="ذخیره پروژه و ثبت نسخه (Ctrl+S)"
@@ -1081,9 +1141,12 @@ export default function App() {
               }
               onUpdateMasterDb={(db) => commitProject((prev) => ({ ...prev, audioMasterDb: db }), false)}
               onExportWav={() => {
-                const blob = exportTimelineWavBlob(project.clips, project.tracks, project.duration, project.audioMasterDb);
-                triggerFileDownload(blob, 'ava-studio-audio.wav', 'audio/wav');
-                showToast('فایل صوتی WAV آماده و دانلود شد');
+                exportTimelineWavBlob(project.clips, project.tracks, project.duration, project.audioMasterDb)
+                  .then((blob) => {
+                    triggerFileDownload(blob, 'ava-studio-audio.wav', 'audio/wav');
+                    showToast('فایل صوتی WAV آماده و دانلود شد');
+                  })
+                  .catch((e: Error) => showToast(e.message));
               }}
               onExportFramePng={handleExportFramePng}
               onVoiceoverRecorded={(blob, duration) => {
@@ -1247,6 +1310,16 @@ export default function App() {
       </div>
 
       {/* Export & Version Manager Modal */}
+      {motionOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex flex-col p-4 gap-2">
+          <button onClick={() => setMotionOpen(false)} className="self-start px-3 py-1.5 rounded bg-[#161C29] border border-[#252D3F] text-xs">
+            بستن موشن هواشناسی
+          </button>
+          {motionFile && <a className="self-start text-emerald-300 text-sm px-3 py-1.5" href={motionFile.url} download={motionFile.name}>دانلود ویدئوی موشن</a>}
+          <iframe ref={motionFrameRef} title="موشن هواشناسی" sandbox="allow-scripts" srcDoc={motionDoc} className="flex-1 w-full rounded border-0" />
+        </div>
+      )}
+
       <ExportModal
         open={exportOpen}
         project={project}

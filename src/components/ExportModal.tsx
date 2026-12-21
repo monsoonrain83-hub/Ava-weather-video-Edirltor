@@ -1,7 +1,8 @@
+import { settingsOnly } from '../utils/settingsOnly.mjs';
 import React, { useRef, useState } from 'react';
 import { Download, FileJson, Film, History, RotateCcw, Upload, X } from 'lucide-react';
 import { StudioProject } from '../types/studio';
-import { exportTimelineWavBlob } from '../utils/audioEngine';
+import { exportTimelineWavBlob, scheduleTimelineAudio } from '../utils/audioEngine';
 import { renderFrameToCanvas } from '../utils/canvasRenderer';
 import { formatShortTime } from '../utils/formatters';
 import { ProjectSnapshot, triggerFileDownload } from '../utils/storage';
@@ -59,7 +60,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleVideoExport = async () => {
-    const dur = Math.max(1, endSec - startSec);
+    const dur = Math.max(1, Math.min(endSec, project.duration) - startSec);
     setExporting(true);
     setProgress(0);
     setStatusMsg('در حال آماده‌سازی موتور رندر مشترک...');
@@ -71,18 +72,38 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       if (!ctx) throw new Error('عدم پشتیبانی مرورگر از Canvas 2D');
 
       const scaleFactor = getScaleFactor();
-      renderFrameToCanvas(ctx, project, startSec, imageCache, {
+      const exportCache = new Map(imageCache);
+      for (const [url, el] of imageCache) {
+        if ((el as unknown) instanceof HTMLVideoElement) {
+          const v = document.createElement('video');
+          v.muted = true;
+          v.preload = 'auto';
+          v.src = url;
+          await new Promise((r) => { v.onloadeddata = r; v.onerror = r; });
+          Object.defineProperties(v, {
+            naturalWidth: { get: () => v.videoWidth },
+            naturalHeight: { get: () => v.videoHeight },
+            complete: { get: () => v.readyState >= 2 },
+          });
+          exportCache.set(url, v as unknown as HTMLImageElement);
+        }
+      }
+      renderFrameToCanvas(ctx, project, startSec, exportCache, {
         showOverlays: false,
         scaleFactor,
       });
 
+      const audioCtx = new AudioContext();
+      const audioOut = audioCtx.createMediaStreamDestination();
+      const nodes = await scheduleTimelineAudio(
+        audioCtx, audioOut, project.clips, project.tracks, startSec, startSec + dur, project.audioMasterDb
+      );
       const stream = offscreen.captureStream(fps);
-      const preferredMime =
-        format === 'mp4' && MediaRecorder.isTypeSupported('video/mp4')
-          ? 'video/mp4'
-          : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-            ? 'video/webm;codecs=vp9'
-            : 'video/webm';
+      if (nodes.length) audioOut.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+      const candidates = format === 'mp4'
+        ? ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+        : ['video/webm;codecs=vp9,opus', 'video/webm'];
+      const preferredMime = candidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
 
       const rec = new MediaRecorder(stream, {
         mimeType: preferredMime,
@@ -98,24 +119,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         rec.onstop = () => resolve(new Blob(chunks, { type: preferredMime }));
       });
 
+      // MediaRecorder stamps wall-clock time, so frames must follow real elapsed time.
       rec.start();
-      const totalFrames = Math.ceil(dur * fps);
-      const frameMs = 1000 / fps;
-
-      for (let i = 0; i <= totalFrames; i++) {
-        if (cancelRef.current) break;
-        const t = startSec + i / fps;
-        renderFrameToCanvas(ctx, project, t, imageCache, {
-          showOverlays: false,
-          scaleFactor,
-        });
-        setProgress(Math.round((i / totalFrames) * 100));
-        setStatusMsg(`رندر فریم ${i} از ${totalFrames} (${Math.round(offscreen.width)}×${Math.round(offscreen.height)})`);
-        await new Promise((r) => setTimeout(r, Math.max(8, frameMs * 0.45)));
+      const t0 = performance.now();
+      let elapsed = 0;
+      while (elapsed < dur && !cancelRef.current) {
+        renderFrameToCanvas(ctx, project, startSec + elapsed, exportCache, { showOverlays: false, scaleFactor });
+        setProgress(Math.round((elapsed / dur) * 100));
+        setStatusMsg(`ضبط ${elapsed.toFixed(1)} از ${dur} ثانیه (${offscreen.width}×${offscreen.height})؛ این تب باز و جلو بماند.`);
+        await new Promise((r) => requestAnimationFrame(r));
+        elapsed = (performance.now() - t0) / 1000;
       }
 
       rec.stop();
       const blob = await done;
+      void audioCtx.close();
       if (!cancelRef.current) {
         const ext = preferredMime.includes('mp4') ? 'mp4' : 'webm';
         triggerFileDownload(blob, `ava-studio-${resolution}.${ext}`, preferredMime);
@@ -145,10 +163,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleImportJson = async (file: File) => {
     try {
+      if(file.size>2_000_000)throw Error('فایل تنظیمات بیش از حد بزرگ است.');
       const text = await file.text();
       const parsed = JSON.parse(text) as StudioProject;
       if (parsed && parsed.id && Array.isArray(parsed.panels)) {
-        onImportProjectJson(parsed);
+        onImportProjectJson(settingsOnly(parsed));
         setStatusMsg('فایل پروژه با موفقیت وارد شد.');
       } else {
         setStatusMsg('ساختار فایل پروژه نامعتبر است.');
@@ -286,8 +305,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </button>
               <button
                 onClick={() => {
-                  const blob = exportTimelineWavBlob(project.clips, project.tracks, project.duration, project.audioMasterDb);
-                  triggerFileDownload(blob, 'ava-studio-audio.wav', 'audio/wav');
+                  exportTimelineWavBlob(project.clips, project.tracks, project.duration, project.audioMasterDb)
+                    .then((blob) => triggerFileDownload(blob, 'ava-studio-audio.wav', 'audio/wav'))
+                    .catch((e: Error) => setStatusMsg(e.message));
                 }}
                 className="px-3 py-2 rounded bg-[#182030] hover:bg-[#212C42] border border-[#2A354E] text-xs"
               >
@@ -337,7 +357,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="flex gap-2">
                 <button
                   onClick={() =>
-                    triggerFileDownload(JSON.stringify(project, null, 2), `${project.id}.json`, 'application/json')
+                    triggerFileDownload(JSON.stringify(settingsOnly(project), null, 2), `${project.id}.json`, 'application/json')
                   }
                   className="flex-1 py-1.5 rounded bg-[#161C29] hover:bg-[#20293D] border border-[#252D3F] text-xs flex items-center justify-center gap-1"
                 >

@@ -567,6 +567,12 @@ export function renderFrameToCanvas(
     const mapMeta = sceneState.mapKey ? MAP_ASSET_PATHS[sceneState.mapKey] : undefined;
     const srcUrl = panel.contentType === 'map' && mapMeta ? mapMeta.url : panel.srcUrl || mapMeta?.url;
     const img = srcUrl ? imageCache.get(srcUrl) : undefined;
+    // Video panels follow the timeline clock
+    if (typeof HTMLVideoElement !== 'undefined' && (img as unknown) instanceof HTMLVideoElement) {
+      const v = img as unknown as HTMLVideoElement;
+      const target = v.duration ? time % v.duration : 0;
+      if (!v.seeking && Math.abs(v.currentTime - target) > 0.04) v.currentTime = target;
+    }
 
     ctx.save();
     ctx.translate(cx + panX * pw * zoom * 0.65, cy + panY * ph * zoom * 0.65);
@@ -590,6 +596,7 @@ export function renderFrameToCanvas(
     const drawX = -drawW / 2;
     const drawY = -drawH / 2;
 
+    const isSampleMap = !!mapMeta && srcUrl === mapMeta.url;
     // Image / Map Rendering with scientific guard
     if (img && img.complete && img.naturalWidth > 0) {
       ctx.save();
@@ -624,7 +631,18 @@ export function renderFrameToCanvas(
       drawGisLayers(ctx, project.gisLayers, project.customGeoJson, drawX, drawY, drawW, drawH, time, zoom);
     }
 
-    ctx.restore(); // exit local camera transform
+    ctx.restore();
+    if (isSampleMap) {
+      ctx.save();
+      ctx.font = `bold ${Math.max(12, pw * 0.035)}px Vazirmatn, Tahoma`;
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(200,0,0,0.85)';
+      ctx.fillRect(px, py + ph * 0.46, pw, ph * 0.08);
+      ctx.fillStyle = '#fff';
+      ctx.fillText('نقشهٔ نمونهٔ ساختگی؛ داده واقعی نیست', cx, py + ph * 0.515, pw * 0.95);
+      ctx.restore();
+    } // exit local camera transform
 
     // Crisp HUD overlay inside viewport (NOT zoomed with map!)
     const padX = 14 * scale;

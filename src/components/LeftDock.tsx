@@ -120,36 +120,9 @@ export const LeftDock: React.FC<LeftDockProps> = ({
   const sendAiCommand = async (promptText?: string) => {
     const text = (promptText ?? aiInput).trim();
     if (!text) return;
-    setAiLoading(true);
-    setAiError(null);
+    setAiLoading(false);
     setAiResponse(null);
-    try {
-      const resp = await fetch('/api/ai-assistant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: text,
-          projectSummary: {
-            duration: project.duration,
-            currentTime: Number(currentTime.toFixed(1)),
-            aspectRatio: project.canvas.aspectRatio,
-            panelCount: project.panels.length,
-            selectedPanelId,
-            activeGisLayers: project.gisLayers.filter((l) => l.enabled).map((l) => l.key),
-          },
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setAiError(data?.error || 'خطا در دریافت پاسخ از سرویس هوشمند.');
-      } else {
-        setAiResponse(data as AIResponsePayload);
-      }
-    } catch {
-      setAiError('عدم دسترسی به سرور دستیار هوشمند.');
-    } finally {
-      setAiLoading(false);
-    }
+    setAiError('اتصال بیرونی در این نسخه فعال نیست؛ داده‌ای ارسال نشد.');
   };
 
   const tabs: Array<{ id: LeftTab; label: string; icon: React.ReactNode }> = [

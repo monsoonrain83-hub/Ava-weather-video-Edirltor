@@ -163,69 +163,88 @@ export async function previewAudioEffectChain(fx: AudioEffects): Promise<void> {
   setTimeout(() => void ctx.close(), 1100);
 }
 
-/**
- * Exports a clean mixed WAV audio track (44.1kHz, 16-bit PCM stereo) representing the timeline duration & gain envelope.
- */
-export function exportTimelineWavBlob(
-  clips: ClipItem[],
-  tracks: TrackItem[],
-  durationSec: number,
-  masterDb: number
-): Blob {
-  const sampleRate = 44100;
-  const clampedDur = Math.min(60, Math.max(2, durationSec));
-  const numSamples = Math.floor(sampleRate * clampedDur);
-  const numChannels = 2;
-  const buffer = new ArrayBuffer(44 + numSamples * numChannels * 2);
-  const view = new DataView(buffer);
+const buffers = new Map<string, Promise<AudioBuffer | null>>();
 
-  const writeString = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-
-  writeString(0, 'RIFF');
-  view.setUint32(4, 36 + numSamples * numChannels * 2, true);
-  writeString(8, 'WAVE');
-  writeString(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * numChannels * 2, true);
-  view.setUint16(32, numChannels * 2, true);
-  view.setUint16(34, 16, true);
-  writeString(36, 'data');
-  view.setUint32(40, numSamples * numChannels * 2, true);
-
-  const activeAudio = clips.filter((c) => {
-    const tr = tracks.find((t) => t.id === c.trackId);
-    return tr && !tr.muted && !c.audio?.muted && (tr.type === 'audio' || tr.type === 'voiceover' || tr.type === 'music');
-  });
-
-  const masterGain = dbToGain(masterDb);
-  let offset = 44;
-  for (let i = 0; i < numSamples; i++) {
-    const t = i / sampleRate;
-    let L = 0;
-    let R = 0;
-    for (const c of activeAudio) {
-      if (t < c.startTime || t > c.startTime + c.duration) continue;
-      const fx = c.audio;
-      const local = t - c.startTime;
-      let g = dbToGain(fx?.volumeDb ?? 0) * masterGain * 0.14;
-      if (fx?.fadeIn && local < fx.fadeIn) g *= local / fx.fadeIn;
-      if (fx?.fadeOut && c.duration - local < fx.fadeOut) g *= (c.duration - local) / fx.fadeOut;
-      const tr = tracks.find((x) => x.id === c.trackId);
-      const freq = tr?.type === 'voiceover' ? 220 : 146.83;
-      const sig = Math.sin(2 * Math.PI * freq * t) * 0.6 + Math.sin(2 * Math.PI * freq * 1.5 * t) * 0.4;
-      const pan = fx?.pan ?? 0;
-      L += sig * g * Math.min(1, 1 - pan);
-      R += sig * g * Math.min(1, 1 + pan);
-    }
-    view.setInt16(offset, Math.max(-1, Math.min(1, L)) * 0x7fff, true);
-    view.setInt16(offset + 2, Math.max(-1, Math.min(1, R)) * 0x7fff, true);
-    offset += 4;
+function loadBuffer(ctx: BaseAudioContext, url: string): Promise<AudioBuffer | null> {
+  if (!url.startsWith(`blob:${window.location.origin}/`)) return Promise.resolve(null);
+  let p = buffers.get(url);
+  if (!p) {
+    p = fetch(url).then((r) => r.arrayBuffer()).then((d) => ctx.decodeAudioData(d)).catch(() => null);
+    if (buffers.size >= 16) buffers.delete(buffers.keys().next().value!);
+    buffers.set(url, p);
   }
+  return p;
+}
 
-  return new Blob([buffer], { type: 'audio/wav' });
+/** Schedules the real audio files of the timeline window [from, to] into dest. Shared by preview, video export and WAV. */
+export async function scheduleTimelineAudio(
+  ctx: BaseAudioContext, dest: AudioNode, clips: ClipItem[], tracks: TrackItem[],
+  from: number, to: number, masterDb: number, rate = 1
+): Promise<AudioScheduledSourceNode[]> {
+  const audible = (t?: TrackItem) => !!t && !t.muted && ['audio', 'voiceover', 'music'].includes(t.type);
+  const solo = tracks.some((t) => t.solo && audible(t));
+  const list = clips.filter((c) => {
+    const t = tracks.find((x) => x.id === c.trackId);
+    return c.srcUrl && audible(t) && (!solo || t!.solo) && !c.audio?.muted && c.startTime < to && c.startTime + c.duration > from;
+  });
+  const loaded = await Promise.all(list.map((c) => loadBuffer(ctx, c.srcUrl!)));
+  const zero = ctx.currentTime + 0.05;
+  const nodes: AudioScheduledSourceNode[] = [];
+  list.forEach((c, i) => {
+    const buf = loaded[i];
+    if (!buf) return;
+    const speed = c.speed || 1;
+    const begin = Math.max(from, c.startTime);
+    const offset = (c.trimStart || 0) + (begin - c.startTime) * speed;
+    const length = Math.min(to, c.startTime + c.duration) - begin;
+    if (offset >= buf.duration || length <= 0) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = speed * rate;
+    const gain = ctx.createGain();
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = c.audio?.pan ?? 0;
+    const level = dbToGain((c.audio?.volumeDb ?? 0) + masterDb);
+    const fadeIn = c.audio?.fadeIn ?? 0;
+    const fadeOut = c.audio?.fadeOut ?? 0;
+    const env = (t: number) => {
+      const l = t - c.startTime;
+      let g = level;
+      if (fadeIn && l < fadeIn) g *= Math.max(0, l / fadeIn);
+      if (fadeOut && c.duration - l < fadeOut) g *= Math.max(0, (c.duration - l) / fadeOut);
+      return g;
+    };
+    const at = (t: number) => zero + (t - from) / rate;
+    const end = begin + length;
+    gain.gain.setValueAtTime(env(begin), at(begin));
+    [c.startTime + fadeIn, c.startTime + c.duration - fadeOut, end]
+      .filter((t) => t > begin && t <= end)
+      .sort((a, b) => a - b)
+      .forEach((t) => gain.gain.linearRampToValueAtTime(env(t), at(t)));
+    src.connect(gain).connect(pan).connect(dest);
+    src.start(at(begin), offset, (length * speed));
+    nodes.push(src);
+  });
+  return nodes;
+}
+
+export async function exportTimelineWavBlob(
+  clips: ClipItem[], tracks: TrackItem[], durationSec: number, masterDb: number
+): Promise<Blob> {
+  const rate = 44100;
+  const ctx = new OfflineAudioContext(2, Math.ceil(rate * Math.max(1, durationSec)), rate);
+  const nodes = await scheduleTimelineAudio(ctx, ctx.destination, clips, tracks, 0, durationSec, masterDb);
+  if (!nodes.length) throw new Error('هیچ فایل صوتی واقعی روی تایم‌لاین نیست.');
+  const out = await ctx.startRendering();
+  const n = out.length;
+  const view = new DataView(new ArrayBuffer(44 + n * 4));
+  const str = (o: number, s: string) => [...s].forEach((ch, i) => view.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); view.setUint32(4, 36 + n * 4, true); str(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 4, true);
+  view.setUint16(32, 4, true); view.setUint16(34, 16, true); str(36, 'data'); view.setUint32(40, n * 4, true);
+  const ch = [out.getChannelData(0), out.getChannelData(1)];
+  for (let i = 0; i < n; i++)
+    for (let k = 0; k < 2; k++) view.setInt16(44 + i * 4 + k * 2, Math.max(-1, Math.min(1, ch[k][i])) * 0x7fff, true);
+  return new Blob([view.buffer], { type: 'audio/wav' });
 }

@@ -1,3 +1,4 @@
+import { settingsOnly } from './settingsOnly.mjs';
 import { StudioProject } from '../types/studio';
 
 const DB_NAME = 'ava_studio_db';
@@ -36,15 +37,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 export async function saveProjectToDb(project: StudioProject): Promise<void> {
-  const cleanProject: StudioProject = {
-    ...project,
-    updatedAt: Date.now(),
-    // Avoid persisting ephemeral object URLs as permanent media unless they are static/data URLs
-    mediaAssets: project.mediaAssets.map((a) => ({
-      ...a,
-      url: a.url.startsWith('blob:') ? '' : a.url,
-    })),
-  };
+  const cleanProject: StudioProject = settingsOnly({ ...project, updatedAt: Date.now() });
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -71,7 +64,7 @@ export async function loadAllProjectsFromDb(): Promise<StudioProject[]> {
       req.onsuccess = () => resolve(req.result as StudioProject[]);
       req.onerror = () => reject(req.error);
     });
-    return rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return rows.map(settingsOnly).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   } catch {
     const fallback: StudioProject[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -84,7 +77,7 @@ export async function loadAllProjectsFromDb(): Promise<StudioProject[]> {
         }
       }
     }
-    return fallback.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return fallback.map(settingsOnly).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 }
 
@@ -108,7 +101,7 @@ export async function saveSnapshotToDb(project: StudioProject, label: string): P
     projectId: project.id,
     label,
     savedAt: Date.now(),
-    project: JSON.parse(JSON.stringify(project)) as StudioProject,
+    project: settingsOnly(project),
   };
   try {
     const db = await openDb();
@@ -134,7 +127,7 @@ export async function loadSnapshotsForProject(projectId: string): Promise<Projec
       req.onsuccess = () => resolve(req.result as ProjectSnapshot[]);
       req.onerror = () => reject(req.error);
     });
-    return rows.sort((a, b) => b.savedAt - a.savedAt).slice(0, 20);
+    return rows.sort((a, b) => b.savedAt - a.savedAt).slice(0, 20).map(s => ({...s, project: settingsOnly(s.project)}));
   } catch {
     return [];
   }

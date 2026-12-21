@@ -215,7 +215,7 @@ export function createDefaultProject(): StudioProject {
 
   return {
     id: 'proj-fars-bulletin-3min',
-    name: 'بولتن تخصصی سامانه بارشی فارس (۳ دقیقه)',
+    name: 'نمونهٔ آموزشی آوا استودیو (۳ دقیقه)',
     description: 'پروژه مرجع ۳ دقیقه‌ای شامل سناریوهای ۱، ۲، ۳ و ۴ پنلی با زوم مستقل پنل اول روی استهبان و فارس',
     templateCategory: 'بولتن روزانه هواشناسی',
     updatedAt: Date.now(),
