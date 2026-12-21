@@ -1,0 +1,6 @@
+{
+  "name": "آوا استودیو",
+  "description": "محیط حرفه‌ای دسکتاپ برای تدوین ویدئو و صوت، طراحی موشن‌گرافیک، ترکیب‌بندی چندپنلی و تولید بولتن‌های تخصصی هواشناسی و GIS",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
