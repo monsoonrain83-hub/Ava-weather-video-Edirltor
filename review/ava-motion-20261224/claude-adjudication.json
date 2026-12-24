@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-24",
+  "scope": "second independent code review adjudication; no production action",
+  "decision": "Retain the exact reviewed BCC asset/source and root wrapper. Do not publish the experimental timeslice candidate.",
+  "retained": {
+    "source_sha256": "897fd90da16cc11d04422094709a95d332cefd7f851d4e76aa30c820e32d34de",
+    "asset_sha256": "bcc06254c6b369a4289fbec787ed232f26c3f801c1045dc05df71a1779af4242",
+    "wrapper_sha256": "17d3a673f75bfd68104364d938bf268b53ece588ad5d17828c7924f82f152375",
+    "source_unchanged": true
+  },
+  "review_findings": {
+    "P1_near_duration_track_end": {
+      "decision": "No arbitrary near-duration grace. The local source video is intentionally looped. A true premature native end/source loss must fail even near requested deadline. A late artificial ended event after timer stop is a theoretical false-discard race; ordinary natural normal timer exports were repeatedly successful. Preserve fail-closed source-loss policy.",
+      "tested_native_source_loss_and_end": true,
+      "known_limit": "Explicit normal timer stop ownership could be refined in a future tested source change, not required to deliver this verified release."
+    },
+    "P1_cancel_cleanup_ownership": {
+      "decision": "Existing per-run AbortController is created before readiness awaits; activeCancel assigned before awaits; cleanup once guard, source/track handlers and busy controls verified.",
+      "browser_race_receipt": {
+        "rapid_cancel_preparation": {
+          "parent_outputs": 0,
+          "stop_calls": 0,
+          "status": "ضبط کامل نشد؛ خروجی ساخته نشد.",
+          "unlocked": true,
+          "all_tracks_ended": true,
+          "all_recorders_inactive": true,
+          "video_events": [],
+          "timeslice_ms": null
+        },
+        "rapid_double_cancel_during_play": {
+          "parent_outputs": 0,
+          "stop_calls": 1,
+          "status": "ضبط کامل نشد؛ خروجی ساخته نشد.",
+          "unlocked": true,
+          "all_tracks_ended": true,
+          "all_recorders_inactive": true,
+          "video_events": [],
+          "timeslice_ms": null
+        },
+        "ordinary_same_source_repeat": {
+          "repeat_success": true,
+          "source_url_retained": true,
+          "old_parent_url_revoked": true,
+          "distinct_names": true
+        },
+        "external_requests": 0,
+        "page_errors": 0
+      }
+    },
+    "P1_repeat_export_and_resources": {
+      "decision": "Source object URL intentionally retained while same video preview is active; source replaced/pagehide revokes it. Parent previous download URL revoked after next completed output; library owns separate URLs for retained media/history. Captured tracks ended and recorder inactive after each tested cancellation. Ordinary same-source consecutive exports succeeded in actual Chromium.",
+      "verified": {
+        "repeat_success": true,
+        "source_url_retained": true,
+        "old_parent_url_revoked": true,
+        "distinct_names": true
+      }
+    },
+    "P2_cap": {
+      "decision": "Retain single-chunk MediaRecorder to preserve existing finite-duration import compatibility. Exact final hard 60,000,000-byte check in child and independent parent File size gate. Explicit max 60 s and target video/audio bitrate 6,000,000+128,000 bits/s yield nominal max 45,960,000 bytes and margin 14,040,000; targets not hard byte guarantees. Browser-internal encoder buffering is not strictly capped.",
+      "max_duration_seconds": 60,
+      "video_target_bps": 6000000,
+      "audio_target_bps": 128000,
+      "receiver_ceiling_bytes": 60000000,
+      "nominal_max_bytes": 45960000,
+      "nominal_margin_bytes": 14040000,
+      "observed_34s_bytes": 14055070,
+      "observed_34s_bitrate_bps": 3311115,
+      "rejected_experiment": {
+        "asset_sha256": "b99dccb67ad732a55e79e81203d0848bcdc9d8a56c79fdd161ca0c6f0f4fd1de",
+        "result": "Actual Chromium timesliced WebM had no format/Segment duration metadata in ffprobe. Parent produced a downloadable File, but finite-duration importer rejected it and did not offer timeline insertion. No release; no unsafe container rewrite. Proposed bound only when browser output compatibility is proven."
+      }
+    },
+    "P2_filename_mime": {
+      "decision": "Existing same-origin parent source and opaque sandbox origin checks, instanceof File, nonzero bounded size, anchored filename /^ava_weather_\\d+\\.(mp4|webm)$/, allowed exact MIME video/mp4 or video/webm. Generated extension follows recorder MIME. No external URL/path concatenation or host filesystem upload. No change to parent receiver."
+    }
+  },
+  "previous_full_test_proof": "review/ava-motion-20261224/manifest.json",
+  "remaining_limits": "Audio WebM verified; audio MP4, full 3-minute timeline and constant 30 fps not claimed. 34s packet clock measurements not subjective content lipsync. Headless visibility and selected fault cases used injection; actual native source loss/end observed.",
+  "rollback": "Retain old content-addressed assets and verified wrapper; only host owner performs authorized deployment switch after approval."
+}
