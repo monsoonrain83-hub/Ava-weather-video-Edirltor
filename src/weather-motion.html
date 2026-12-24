@@ -98,6 +98,7 @@
   <body>
     <aside>
       <label>ویدئو یا عکس زمینه (فقط روی دستگاه شما)<input id="file" type="file" accept="video/*,image/*" /></label>
+      <label><span><input id="keep-audio" type="checkbox" checked /> حفظ ترک صوتی ویدئوی ورودی</span></label>
       <div class="row">
         <label>قاب<select id="ratio">
           <option value="1080x1920">استوری ۹:۱۶</option>
@@ -130,31 +131,34 @@
         <button id="play" type="button">پخش از اول</button>
         <button id="rec" type="button">خروجی ویدئو</button>
       </div>
+      <button id="cancel-rec" type="button" hidden>لغو ضبط (بدون ذخیره خروجی)</button>
       <div id="msg" aria-live="polite">داده‌های پیش‌فرض فقط نمونهٔ نمایشی هستند؛ پیش از انتشار با دادهٔ معتبر جایگزین کنید. هیچ فایلی به سرور ارسال نمی‌شود.</div>
     </aside>
     <main>
       <canvas id="c"></canvas>
-      <div id="hint">پردازش و ضبط ۱۰۰٪ روی مرورگر انجام می‌شود (بدون صدا). پس از اتمام می‌توانید ویدئو را به کتابخانه یا تایم‌لاین پنل اضافه کنید.</div>
+      <div id="hint">پردازش و ضبط روی مرورگر انجام می‌شود. با گزینهٔ حفظ صدا، ترک صوتی موجود ویدئوی ورودی نیز ضبط می‌شود؛ هیچ صدایی تولید نمی‌شود. پس از اتمام می‌توانید خروجی را به کتابخانه یا تایم‌لاین اضافه کنید.</div>
     </main>
     <script>
       const $ = id => document.getElementById(id), c = $('c'), x = c.getContext('2d');
-      let media = null, url = null, t0 = performance.now(), busy = false;
+      let media = null, url = null, t0 = performance.now(), busy = false, activeCancel = null;
       const trustedParent = "__AVA_PARENT_ORIGIN__";
-      addEventListener("pagehide", () => { if (url) URL.revokeObjectURL(url); });
+      addEventListener("pagehide", () => { if (activeCancel) activeCancel(); if (url) URL.revokeObjectURL(url); });
       const P = Array.from({ length: 220 }, () => [Math.random(), Math.random(), 0.5 + Math.random()]);
       function size() { [c.width, c.height] = $('ratio').value.split('x').map(Number); }
       $('ratio').onchange = size; size();
       $('file').onchange = e => {
+        if (busy) return;
         const f = e.target.files[0];
         if (!f) return;
         if (!f.size || f.size > 60_000_000 || !(/^(video\/|image\/(jpeg|png|webp|gif)$)/i.test(f.type))) {
           $('msg').textContent = 'فایل ویدئو یا عکس معتبرِ حداکثر ۶۰ مگابایت انتخاب کنید.';
           return;
         }
+        if (media && media.pause) { media.pause(); media.removeAttribute('src'); media.load(); }
         if (url) URL.revokeObjectURL(url);
         url = URL.createObjectURL(f);
         const v = f.type.startsWith('video'), m = document.createElement(v ? 'video' : 'img');
-        if (v) { m.muted = true; m.loop = true; m.playsInline = true; m.onloadeddata = () => m.play(); }
+        if (v) { m.muted = true; m.loop = true; m.playsInline = true; m.onloadeddata = () => { if (!busy && media === m) void m.play().catch(() => {}); }; }
         m.onerror = () => $('msg').textContent = 'این فایل باز نشد؛ MP4 (H.264) یا JPG/PNG معتبر بدهید.';
         m.src = url; media = m;
       };
@@ -203,38 +207,199 @@
         if ($('src').value) text('منبع: ' + $('src').value, W / 2, H * 0.96, 28 * u, '#fff');
       }
       const dur = () => Math.min(60, Math.max(3, +$('dur').value || 8));
-      function restart() { t0 = performance.now(); if (media && media.play) { media.currentTime = 0; media.play(); } }
-      (function loop(n) { let t = (n - t0) / 1000; if (!busy && t > dur()) { restart(); t = 0; } draw(Math.max(0, t)); requestAnimationFrame(loop); })(t0);
+      function restart() { t0 = performance.now(); if (media && media.play) { media.currentTime = 0; void media.play().catch(() => {}); } }
+      (function loop(n) { let t = (n - t0) / 1000; if (!busy && t > dur()) { restart(); t = 0; } try { draw(Math.max(0, t)); } catch { if (busy && activeCancel) activeCancel(); } requestAnimationFrame(loop); })(t0);
       $('play').onclick = restart;
-      $('rec').onclick = () => {
-        if (busy) return;
-        const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
-        if (!type || !c.captureStream) { $('msg').textContent = 'این مرورگر ضبط ویدئو ندارد؛ Chrome یا Edge را امتحان کنید.'; return; }
-        let stream, r; const b = []; let failed = false;
-        try { stream = c.captureStream(30); r = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 6e6 }); }
-        catch { stream?.getTracks().forEach(tr => tr.stop()); $('msg').textContent = 'آغاز ضبط ناموفق بود.'; return; }
-        function cancel() { failed = true; if (r.state !== 'inactive') r.stop(); }
-        const onVisibility = () => { if (document.hidden) cancel(); };
-        document.addEventListener('visibilitychange', onVisibility);
-        r.ondataavailable = e => b.push(e.data);
-        r.onerror = cancel;
-        r.onstop = () => {
-          document.removeEventListener('visibilitychange', onVisibility);
-          stream.getTracks().forEach(tr => tr.stop()); busy = false;
-          const mime = r.mimeType.split(';')[0], ext = mime === 'video/mp4' ? 'mp4' : 'webm';
-          if (failed || !b.some(x => x.size)) { $('msg').textContent = 'ضبط کامل نشد؛ خروجی ساخته نشد.'; return; }
-          const f = new File(b, 'ava_weather_' + Date.now() + '.' + ext, { type: mime });
-          if (window.parent !== window && trustedParent && trustedParent !== '__AVA_PARENT_ORIGIN__') {
-            window.parent.postMessage({ avaMotion: f }, trustedParent);
-          } else {
-            const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-          }
-          $('msg').textContent = 'خروجی آماده شد (بدون صدا).';
+
+      // Only transport tracks from the selected local video. No oscillator,
+      // audio synthesis, remote source, or invented audio.
+      function createRecordingInput(canvas, video, keepAudio) {
+        const stream = canvas.captureStream(30);
+        let source = null;
+        const dispose = () => {
+          const all = new Set([...stream.getTracks(), ...(source ? source.getTracks() : [])]);
+          all.forEach(track => track.stop());
         };
-        busy = true; restart();
-        try { r.start(); } catch { failed = true; r.onstop(); return; }
-        $('msg').textContent = 'در حال ضبط؛ تا پایان همین صفحه باز بماند.';
-        setTimeout(() => { if (r.state !== 'inactive') r.stop(); }, dur() * 1000);
+        try {
+          if (video && keepAudio) {
+            const capture = video.captureStream || video.mozCaptureStream;
+            if (typeof capture !== 'function') throw Error('ثبت صدای ویدئوی ورودی در این مرورگر پشتیبانی نمی‌شود.');
+            source = capture.call(video);
+            const audio = source.getAudioTracks().filter(track => track.readyState === 'live');
+            if (!audio.length) throw Error('ترک صوتی قابل ضبط در ویدئوی ورودی یافت نشد.');
+            for (const track of audio) stream.addTrack(track);
+          }
+          return { stream, audioTracks: stream.getAudioTracks(), dispose };
+        } catch (err) { dispose(); throw err; }
+      }
+      function chooseRecordingType(recorder, withAudio) {
+        const types = withAudio
+          ? ['video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus']
+          : ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'];
+        return types.find(type => recorder && recorder.isTypeSupported(type));
+      }
+      function awaitVideoReady(video, level, signal) {
+        if (signal.aborted || video.error) return Promise.reject(Error('خواندن ویدئوی ورودی قطع شد.'));
+        if (video.readyState >= level) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+          const readyEvents = ['loadedmetadata', 'loadeddata', 'canplay', 'seeked'];
+          const failureEvents = ['error', 'abort', 'emptied'];
+          const cleanup = () => {
+            clearTimeout(timer);
+            for (const name of readyEvents) video.removeEventListener(name, check);
+            for (const name of failureEvents) video.removeEventListener(name, failure);
+            signal.removeEventListener('abort', failure);
+          };
+          const failure = () => { cleanup(); reject(Error('ویدئوی ورودی آماده نشد یا خواندن آن قطع شد.')); };
+          const check = () => {
+            if (signal.aborted || video.error) failure();
+            else if (video.readyState >= level) { cleanup(); resolve(); }
+          };
+          const timer = setTimeout(failure, 5000);
+          for (const name of readyEvents) video.addEventListener(name, check);
+          for (const name of failureEvents) video.addEventListener(name, failure);
+          signal.addEventListener('abort', failure, { once: true });
+          check();
+        });
+      }
+      async function seekVideoStart(video, signal) {
+        video.pause();
+        await awaitVideoReady(video, 1, signal);
+        if (video.currentTime !== 0 || video.seeking) {
+          await new Promise((resolve, reject) => {
+            const failureEvents = ['error', 'abort', 'emptied'];
+            const cleanup = () => {
+              clearTimeout(timer); video.removeEventListener('seeked', success);
+              for (const name of failureEvents) video.removeEventListener(name, failure);
+              signal.removeEventListener('abort', failure);
+            };
+            const success = () => { cleanup(); resolve(); };
+            const failure = () => { cleanup(); reject(Error('بازگشت به آغاز ویدئو ناموفق بود.')); };
+            const timer = setTimeout(failure, 5000);
+            video.addEventListener('seeked', success, { once: true });
+            for (const name of failureEvents) video.addEventListener(name, failure, { once: true });
+            signal.addEventListener('abort', failure, { once: true });
+            if (signal.aborted) { failure(); return; }
+            try { video.currentTime = 0; if (!video.seeking) success(); }
+            catch { failure(); }
+          });
+        }
+        await awaitVideoReady(video, 2, signal);
+      }
+      function playVideoBounded(video, signal) {
+        return new Promise((resolve,reject) => {
+          const cleanup = () => { clearTimeout(timer); signal.removeEventListener('abort', failure); };
+          const success = () => { cleanup(); resolve(); };
+          const failure = () => { cleanup(); reject(Error('پخش ویدئوی ورودی آغاز نشد یا قطع شد.')); };
+          const timer = setTimeout(failure, 5000);
+          signal.addEventListener('abort', failure, { once: true });
+          if (signal.aborted) { failure(); return; }
+          try { Promise.resolve(video.play()).then(success, failure); }
+          catch { failure(); }
+        });
+      }
+      function lockControls(locked) {
+        for (const id of ['file','ratio','dur','keep-audio','play','rec']) $(id).disabled = locked;
+        $('cancel-rec').hidden = !locked;
+      }
+      $('cancel-rec').onclick = () => { if (activeCancel) activeCancel(); };
+      $('rec').onclick = async () => {
+        if (busy) return;
+        if (!window.MediaRecorder || !c.captureStream) { $('msg').textContent = 'این مرورگر ضبط ویدئو ندارد؛ Chrome یا Edge را امتحان کنید.'; return; }
+        const video = media instanceof HTMLVideoElement ? media : null;
+        const keepAudio = $('keep-audio').checked;
+        let input, r, stopTimer, failed = false, finished = false, played = !video;
+        const chunks = [], controller = new AbortController();
+        const sourceFailureEvents = ['error','abort','emptied','ended'];
+        const cancelledMessage = 'ضبط کامل نشد؛ خروجی ساخته نشد.';
+        busy = true; lockControls(true); activeCancel = cancel;
+        function cancel() {
+          if (finished) return;
+          failed = true; controller.abort();
+          if (r && r.state !== 'inactive') {
+            try { r.stop(); return; } catch { /* fall through */ }
+          }
+          if (cleanup()) $('msg').textContent = cancelledMessage;
+        }
+        const onVisibility = () => { if (document.hidden) cancel(); };
+        function cleanup() {
+          if (finished) return false;
+          finished = true;
+          clearTimeout(stopTimer); controller.abort();
+          document.removeEventListener('visibilitychange', onVisibility);
+          if (video) {
+            for (const name of sourceFailureEvents) video.removeEventListener(name, cancel);
+            if (failed) video.pause();
+          }
+          if (input) {
+            for (const track of input.stream.getTracks()) track.removeEventListener('ended', cancel);
+            input.dispose();
+          }
+          if (activeCancel === cancel) activeCancel = null;
+          if (failed) $('file').value = ''; // allow reselecting the same local file after failure
+          busy = false; lockControls(false);
+          return true;
+        }
+        try {
+          document.addEventListener('visibilitychange', onVisibility);
+          if (video) {
+            await seekVideoStart(video, controller.signal);
+            if (finished || failed) return;
+            for (const name of sourceFailureEvents) video.addEventListener(name, cancel);
+            if (video.error || video.readyState < 2) throw Error('فریم آغازین ویدئو آماده نیست.');
+          }
+          if (finished || failed) return;
+          input = createRecordingInput(c, video, keepAudio);
+          const withAudio = input.audioTracks.length > 0;
+          const type = chooseRecordingType(MediaRecorder, withAudio);
+          if (!type) throw Error(withAudio ? 'کدک سازگار برای ضبط ویدئو به‌همراه صدا نیست.' : 'کدک ضبط ویدئو در این مرورگر نیست.');
+          r = new MediaRecorder(input.stream, { mimeType: type, videoBitsPerSecond: 6e6, ...(withAudio ? { audioBitsPerSecond: 128000 } : {}) });
+          for (const track of input.stream.getTracks()) {
+            if (track.readyState !== 'live') throw Error('ترک ورودی ضبط فعال نیست.');
+            track.addEventListener('ended', cancel, { once: true });
+          }
+          r.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+          r.onerror = cancel;
+          r.onstop = () => {
+            if (!played || (video && video.error)) failed = true;
+            if (!cleanup()) return;
+            const mime = r.mimeType.split(';')[0], ext = mime === 'video/mp4' ? 'mp4' : 'webm';
+            if (failed || !chunks.length) { $('msg').textContent = cancelledMessage; return; }
+            const f = new File(chunks, 'ava_weather_' + Date.now() + '.' + ext, { type: mime });
+            if (!f.size || f.size > 60_000_000) { $('msg').textContent = 'خروجی از سقف ۶۰ مگابایت بیشتر شد یا خالی است.'; return; }
+            // Host uses replaceAll on the one placeholder above. Repeating that
+            // placeholder in a sentinel comparison would silently disable postMessage.
+            let parentOrigin = null;
+            try {
+              const parsed = new URL(trustedParent);
+              if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+                  parsed.origin === trustedParent) parentOrigin = parsed.origin;
+            } catch { /* standalone HTML: placeholder is deliberately not an origin */ }
+            if (window.parent !== window && parentOrigin) {
+              window.parent.postMessage({ avaMotion: f }, parentOrigin);
+            } else {
+              const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            }
+            $('msg').textContent = withAudio ? 'خروجی با ترک صوتی ورودی آماده شد.' : 'خروجی بدون ترک صوتی آماده شد.';
+          };
+          if (document.hidden) throw Error('برای ضبط، این صفحه را باز نگه دارید.');
+          t0 = performance.now();
+          draw(0);
+          r.start();
+          stopTimer = setTimeout(() => { if (r.state !== 'inactive') r.stop(); }, dur() * 1000);
+          if (video) {
+            await playVideoBounded(video, controller.signal);
+            if (finished || failed) return;
+            played = true;
+          }
+          if (!finished && !failed) $('msg').textContent = 'در حال ضبط؛ تا پایان همین صفحه باز بماند.';
+        } catch (err) {
+          if (finished) return;
+          if (r && r.state !== 'inactive') cancel();
+          else { failed = true; cleanup(); }
+          $('msg').textContent = (err && err.message ? err.message : 'آغاز ضبط ناموفق بود.') +
+            (video && keepAudio ? ' اگر عمداً خروجی بی‌صدا می‌خواهید، گزینهٔ حفظ صدا را بردارید.' : '');
+        }
       };
     </script>
   </body>

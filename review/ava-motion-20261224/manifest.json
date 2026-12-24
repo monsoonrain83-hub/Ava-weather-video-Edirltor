@@ -1,0 +1,74 @@
+{
+  "purpose": "review-only source provenance; branch creation is not deployment",
+  "base_main_commit": "874b8248f78dbc960462e89fe491730b59005338",
+  "source_path": "src/weather-motion.html",
+  "source_before_git_blob": "c178c76e1abac8294e42b2864c8333c52430e719",
+  "source_before_sha256": "95903b33f49f71b70d5c2d808517fb77d3a61dfaa3c54791401eac370c3b2ccd",
+  "source_after_sha256": "897fd90da16cc11d04422094709a95d332cefd7f851d4e76aa30c820e32d34de",
+  "archived_release": {
+    "prefix": "metstat-ava-20261223-0930",
+    "wrapper_path": "metstat-ava-workspace-v1.html",
+    "old_js_path": "metstat-ava-20261223-0930/assets/index-Bwt7SrI9.js",
+    "old_js_sha256": "1c9ba8fba17b7b724324edfea025d91a169a126237fa564c00417ed987a6203e",
+    "old_wrapper_sha256": "7506caf4bfd6b51f37d9bddbc87e5708b34810da9deac600cff3bdeddd2e2ee7",
+    "old_js_bytes": 970498
+  },
+  "output": {
+    "new_js_path": "metstat-ava-20261223-0930/assets/index-motion-bcc06254c6b369a4.js",
+    "new_js_sha256": "bcc06254c6b369a4289fbec787ed232f26c3f801c1045dc05df71a1779af4242",
+    "new_js_bytes": 980591,
+    "new_wrapper_sha256": "17d3a673f75bfd68104364d938bf268b53ece588ad5d17828c7924f82f152375",
+    "old_literal_byte_span": [
+      918327,
+      930650
+    ],
+    "unchanged_prefix_bytes": 918327,
+    "unchanged_suffix_bytes": 39848,
+    "equal_masked_ast_sha256": "4f146277bb32801845914390b4359ac1a01578e6f010372701aee8a00b0343c3",
+    "parser": "Acorn 8.19.2",
+    "parser_module_sha256": "7ae995d30aa3613cc5a97642bd65b6fe9416aca8c1f4d2f66bd73b1376360040",
+    "parser_tar_integrity": "sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA=="
+  },
+  "reproduce_offline": "Obtain the exact archived JS and wrapper files (hashes above), old motion HTML via git show 874b8248:src/weather-motion.html, reviewed final src/weather-motion.html, and pinned Acorn ESM module; node review/ava-motion-20261224/substitute-0930.mjs OLD_JS OLD_WRAPPER OLD_HTML FINAL_HTML ACORN_MJS NEW_OUTPUT_DIR. The tool refuses mismatched bytes, ambiguous literals, nonidentical masked AST, or pre-existing output directory; it writes only local files.",
+  "validation": {
+    "chromium": "158.0.8127.0",
+    "integrated_motion_audio": {
+      "duration_seconds": 2.9516,
+      "mean_audio_db": -21.8,
+      "parent_source_origin_validated": true,
+      "library_assets": 1,
+      "linked_timeline_clips": 1,
+      "explicit_silent_output_verified": true,
+      "absent_source_audio_failed_closed": true
+    },
+    "fault_cases": {
+      "actual_source_invalidation": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "native_natural_end": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "injected_recorder_error": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "visibility_cancel": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "manual_cancel": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "injected_play_rejected": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "injected_play_unresolved": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "injected_metadata_timeout": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended",
+      "injected_pagehide": "pass; no partial output, UI unlocked, recorder inactive, captured tracks ended"
+    },
+    "normal_retry_after_cancel": true,
+    "long_motion": {
+      "requested_seconds": 34,
+      "actual_duration_seconds": 33.958523,
+      "start_av_skew_ms": 10.0,
+      "end_av_skew_ms": -11.0,
+      "change_in_packet_clock_skew_ms": -21.0,
+      "first_audio_mean_db": -21.1,
+      "last_audio_mean_db": -21.1,
+      "video_packets": 924,
+      "audio_packets": 565
+    },
+    "existing_media_regression": "pass: one audio library asset + one clip after duplicate; URL reclaimed; save/reload/relink stable identity; fast photo/video intake each 1 asset+clip; invalid WebM rejected",
+    "camera_chart_gis_regression": "pass: baseline and new export state deep equal except generated IDs; independent panel zoom 5x/1x, keyframe, explicitly labeled QA rainfall CSV chart and GIS state",
+    "external_requests": 0,
+    "page_errors": 0,
+    "limitations": "Audio-bearing WebM verified; MP4 explicit silence verified, audio-bearing MP4 not yet verified; packet clock test not subjective lip sync, constant frame rate or full 3-minute timeline export. Visibility/recorder error/play/metadata/pagehide injected in headless; native source abort/emptied and natural end observed. User-provided media not included."
+  },
+  "rollback": "Keep original archived content-addressed JS. Restore only original exact wrapper SHA if rollback is required. The review branch does not publish or change host."
+}
