@@ -78,6 +78,7 @@ import {
 } from './utils/subtitles';
 import { timedSource, visualTrackType } from './utils/timedPanelMedia';
 import weatherMotionHtml from './weather-motion.html?raw';
+import { applyImportedMedia, classifyLocalMedia, findReferencedImport, probeLocalMedia } from './utils/mediaImport';
 
 export default function App() {
   const [project, setProject] = useState<StudioProject>(() => createEmptyProject());
@@ -108,6 +109,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
+  const [importRevision, setImportRevision] = useState(0);
   const [audioMeters, setAudioMeters] = useState(SILENT_METERS);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -116,6 +118,8 @@ export default function App() {
   const pendingGifs = useRef<Map<string, AbortController>>(new Map());
   const failedGifs = useRef<Set<string>>(new Set());
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const pendingImportsRef = useRef<Map<string, { candidate: MediaAsset; revision: number }>>(new Map());
+  const importSequenceRef = useRef(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const timeRef = useRef(currentTime);
@@ -151,11 +155,39 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    if (!pendingImportsRef.current.size) return;
+    const states = [project, ...historyPast, ...historyFuture];
+    for (const [url, pending] of pendingImportsRef.current) {
+      // An older passive effect may flush while a new update is queued.
+      // Only reconcile after that import's own revision has committed.
+      if (pending.revision > importRevision) continue;
+      const { candidate } = pending;
+      pendingImportsRef.current.delete(url);
+      const accepted = findReferencedImport(url, states);
+      if (!accepted) {
+        URL.revokeObjectURL(url);
+        objectUrlsRef.current.delete(url);
+        showToast(`فایل تکراری شناسایی شد: ${candidate.name}`);
+        continue;
+      }
+      if (candidate.kind === 'audio') {
+        void decodeWaveformBars(url, 64).then(() => setCacheVersion(v => v + 1)).catch(() => {});
+      }
+      const msg = accepted.id !== candidate.id
+        ? `رسانه دوباره متصل شد: ${candidate.name}`
+        : candidate.kind === 'audio' && !candidate.duration
+          ? `فایل «${candidate.name}» به کتابخانه اضافه شد؛ مدت صوت نامشخص است`
+          : `فایل «${candidate.name}» به کتابخانه اضافه شد`;
+      showToast(msg);
+    }
+  }, [importRevision, project, historyPast, historyFuture, showToast]);
+
   const commitProject = useCallback(
     (updater: (prev: StudioProject) => StudioProject, pushHistory = true) => {
       setProject((prev) => {
         const next = updater(prev);
-        if (pushHistory) {
+        if (next !== prev && pushHistory) {
           setHistoryPast((p) => [...p.slice(-29), prev]);
           setHistoryFuture([]);
         }
@@ -747,117 +779,74 @@ export default function App() {
           continue;
         }
 
-        const hashKey = `${file.name}-${file.size}`;
+        const kind = classifyLocalMedia(file);
+        if (!kind) {
+          showToast(`نوع فایل پشتیبانی نمی‌شود یا خالی است: ${file.name}`);
+          continue;
+        }
+        const hashKey = `${file.name}-${file.size}`; // existing project relink format
         const url = URL.createObjectURL(file);
         objectUrlsRef.current.add(url);
-        const kind: MediaAsset['kind'] = lower.endsWith('.gif')
-          ? 'gif'
-          : file.type.startsWith('image/')
-            ? 'image'
-            : file.type.startsWith('audio/')
-              ? 'audio'
-              : file.type.startsWith('video/')
-                ? 'video'
-                : 'image';
-
-        let duration: number | undefined;
-        if (kind === 'audio') {
-          duration = await new Promise<number>((resolve) => {
-            const a = new Audio(url);
-            a.onloadedmetadata = () => resolve(Number.isFinite(a.duration) ? a.duration : 20);
-            a.onerror = () => resolve(20);
-          });
-          void decodeWaveformBars(url, 64).then(() => setCacheVersion((v) => v + 1));
-        } else if (kind === 'video') {
-          duration = await new Promise<number | undefined>((res) => {
-            const v = document.createElement('video');
-            v.preload = 'metadata';
-            v.src = url;
-            v.onloadedmetadata = () => res(Number.isFinite(v.duration) ? v.duration : undefined);
-            v.onerror = () => res(undefined);
-          });
+        let info: Awaited<ReturnType<typeof probeLocalMedia>>;
+        try {
+          info = await probeLocalMedia(url, kind);
+        } catch {
+          URL.revokeObjectURL(url);
+          objectUrlsRef.current.delete(url);
+          showToast(`فایل قابل خواندن نیست: ${file.name}`);
+          continue;
         }
-
         const asset: MediaAsset = {
           id: makeId('asset'),
           name: file.name,
           kind,
           mimeType: file.type || 'application/octet-stream',
           sizeBytes: file.size,
-          duration,
+          ...info,
           url,
           folder: kind === 'audio' ? 'فایل‌های صوتی' : 'واردشده از دستگاه',
           hashKey,
           createdAt: Date.now(),
         };
-
-        let relinkedExisting = false;
-        commitProject((prev) => {
-          const existing = prev.mediaAssets.find((a) => a.hashKey === hashKey);
-          if (existing) {
-            if (!existing.url) {
-              relinkedExisting = true;
-              showToast(`رسانه دوباره متصل شد: ${file.name}`);
-              return {
-                ...prev,
-                mediaAssets: prev.mediaAssets.map((a) => (a.id === existing.id ? { ...a, url, duration: duration ?? a.duration } : a)),
-                clips: prev.clips.map((c) => (c.mediaAssetId === existing.id ? { ...c, srcUrl: url } : c)),
-                panels: prev.panels.map((p) => (p.mediaAssetId === existing.id ? { ...p, srcUrl: url } : p)),
-              };
-            }
-            showToast(`فایل تکراری شناسایی شد: ${file.name}`);
-            return prev;
-          }
-          return { ...prev, mediaAssets: [asset, ...prev.mediaAssets] };
-        });
-
-        if (kind === 'audio' && !relinkedExisting) {
-          const audioSeconds = duration || 20;
-          commitProject((prev) => {
-            const audioTrack = prev.tracks.find((t) => t.type === 'voiceover' || t.type === 'audio') || prev.tracks[0];
-            return {
-              ...prev,
-              duration: Math.max(prev.duration, currentTime + audioSeconds),
-              clips: [
-                ...prev.clips,
-                {
-                  id: makeId('clip'),
-                  trackId: audioTrack.id,
-                  name: file.name,
-                  startTime: currentTime,
-                  duration: audioSeconds,
-                  trimStart: 0,
-                  mediaAssetId: asset.id,
-                  srcUrl: url,
-                  color: '#08764e',
-                  locked: false,
-                  opacity: 1,
-                  scale: 1,
-                  positionX: 0,
-                  positionY: 0,
-                  rotation: 0,
-                  flipX: false,
-                  flipY: false,
-                  reverse: false,
-                  freezeFrame: false,
-                  speed: 1,
-                  blendMode: 'source-over',
-                  chromaKeyEnabled: false,
-                  chromaKeyColor: '#00ff00',
-                  transitionIn: 'none',
-                  transitionOut: 'none',
-                  transitionDuration: 0,
-                  effect: 'none',
-                  effectIntensity: 0,
-                  audio: { ...DEFAULT_AUDIO_EFFECTS },
-                  waveformSeed: Math.floor(Math.random() * 500),
-                  keyframes: {},
-                },
-              ],
-            };
-          });
-        }
-        if (!relinkedExisting) showToast(`فایل «${file.name}» به کتابخانه اضافه شد`);
+        const audioClip: ClipItem | undefined = kind === 'audio' && info.duration ? {
+          id: makeId('clip'),
+          trackId: '',
+          name: file.name,
+          startTime: currentTime,
+          duration: info.duration,
+          trimStart: 0,
+          mediaAssetId: asset.id,
+          srcUrl: url,
+          color: '#08764e',
+          locked: false,
+          opacity: 1,
+          scale: 1,
+          positionX: 0,
+          positionY: 0,
+          rotation: 0,
+          flipX: false,
+          flipY: false,
+          reverse: false,
+          freezeFrame: false,
+          speed: 1,
+          blendMode: 'source-over',
+          chromaKeyEnabled: false,
+          chromaKeyColor: '#00ff00',
+          transitionIn: 'none',
+          transitionOut: 'none',
+          transitionDuration: 0,
+          effect: 'none',
+          effectIntensity: 0,
+          audio: { ...DEFAULT_AUDIO_EFFECTS },
+          waveformSeed: Math.floor(Math.random() * 500),
+          keyframes: {},
+        } : undefined;
+        const revision = ++importSequenceRef.current;
+        pendingImportsRef.current.set(url, { candidate: asset, revision });
+        commitProject(prev => applyImportedMedia(prev, asset, audioClip));
+        // Same-priority paired update ensures a committed duplicate (prev ===
+        // next) still triggers the URL reconciliation effect.
+        setImportRevision(revision);
       }
     },
     [commitProject, currentTime, showToast]
